@@ -1,0 +1,2245 @@
+<!DOCTYPE html>
+<!--
+  EMERSON MOOG INFINITY
+  Keith Emerson-style infinite Moog / Hammond solo generator with ELP-style trio backing.
+  Single-file app built on Tone.js (loaded from cdnjs).
+
+  License: MIT (see LICENSE)
+  This is an unofficial fan tribute. No audio samples are used; all sounds are synthesized.
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMERSON MOOG INFINITY</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    background: radial-gradient(ellipse at 50% 0%, #221a12 0%, #0c0906 65%);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+    font-family: 'Jost', 'Futura', 'Trebuchet MS', sans-serif;
+  }
+  .cabinet {
+    width: 100%; max-width: 720px;
+    border-radius: 10px; overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.7), 0 2px 8px rgba(0,0,0,0.5);
+  }
+  .wood {
+    height: 26px;
+    background: linear-gradient(180deg, #7a4e2c 0%, #5a3a22 45%, #3f2716 100%);
+    box-shadow: inset 0 1px 0 rgba(255,220,180,0.25), inset 0 -2px 4px rgba(0,0,0,0.5);
+  }
+  .panel {
+    background: linear-gradient(180deg, #17120d 0%, #100c08 100%);
+    padding: 22px 26px 18px;
+    border-left: 6px solid #4a2f1b;
+    border-right: 6px solid #4a2f1b;
+  }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
+  .brand { color: #e6dcc4; font-size: 30px; font-weight: 700; letter-spacing: 0.32em; line-height: 1; }
+  .model { color: #8f8368; font-size: 10.5px; letter-spacing: 0.22em; margin-top: 6px; }
+  .lamp {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #3a2c1a; border: 2px solid #2a2118;
+    box-shadow: inset 0 1px 3px rgba(0,0,0,0.8);
+    transition: all 0.3s;
+  }
+  .lamp.on {
+    background: #ffab40;
+    box-shadow: 0 0 14px 3px rgba(255,171,64,0.65), inset 0 0 4px rgba(255,255,255,0.5);
+  }
+  .scope-frame {
+    background: #0a0805; border: 1px solid #33281c; border-radius: 6px;
+    padding: 10px; box-shadow: inset 0 2px 12px rgba(0,0,0,0.85);
+  }
+  canvas { width: 100%; height: auto; display: block; border-radius: 3px; }
+  .readouts { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+  .readout {
+    flex: 1 1 130px; background: #0f0b07; border: 1px solid #2c2318;
+    border-radius: 4px; padding: 7px 11px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .readout .label { color: #6e6350; font-size: 9px; letter-spacing: 0.25em; }
+  .readout .value {
+    color: #e6dcc4; font-size: 13px; letter-spacing: 0.1em;
+    font-family: 'IBM Plex Mono', 'Courier New', monospace;
+    min-height: 18px; white-space: nowrap;
+  }
+  #phraseVal { color: #665540; }
+  .running #phraseVal { color: #ffb14d; }
+  .controls { display: flex; gap: 22px; align-items: flex-end; margin-top: 20px; flex-wrap: wrap; }
+  .slider-block { flex: 1 1 180px; display: flex; flex-direction: column; gap: 6px; }
+  .legend { color: #e6dcc4; font-size: 10.5px; letter-spacing: 0.28em; }
+  input[type=range] { width: 100%; accent-color: #ffab40; cursor: pointer; }
+  .marks { display: flex; justify-content: space-between; color: #6e6350; font-size: 8.5px; letter-spacing: 0.15em; }
+  #startBtn {
+    flex: 0 0 auto; padding: 13px 34px;
+    font-size: 13px; font-weight: 700; letter-spacing: 0.3em;
+    color: #17120d;
+    background: linear-gradient(180deg, #f0e6cc 0%, #cfc2a2 100%);
+    border: 1px solid #a3946f; border-radius: 5px; cursor: pointer;
+    box-shadow: 0 3px 0 #8a7c5c, 0 5px 10px rgba(0,0,0,0.5);
+    font-family: inherit;
+  }
+  #startBtn.stop {
+    color: #f0e6cc;
+    background: linear-gradient(180deg, #8a2f1e 0%, #64200f 100%);
+    border-color: #4a170a;
+    box-shadow: 0 3px 0 #3a1108, 0 5px 10px rgba(0,0,0,0.5);
+  }
+  .footer {
+    margin-top: 18px; color: #5c5140; font-size: 8.5px;
+    letter-spacing: 0.2em; text-align: center;
+  }
+  #errLine {
+    display: none; margin-top: 12px; padding: 6px 10px;
+    background: #1a0e08; border: 1px solid #5a2a18; border-radius: 4px;
+    color: #d97a55; font-family: 'IBM Plex Mono', 'Courier New', monospace;
+    font-size: 10px; word-break: break-all;
+  }
+  .export-row { display: flex; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+  .mini {
+    padding: 8px 18px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.22em;
+    color: #e6dcc4; background: linear-gradient(180deg, #2a2218 0%, #1c1610 100%);
+    border: 1px solid #4a3d2a; border-radius: 4px; cursor: pointer;
+    font-family: inherit;
+  }
+  .mini:disabled { opacity: 0.4; cursor: default; }
+  .mini.rec-on {
+    color: #fff; border-color: #8a2f1e;
+    background: linear-gradient(180deg, #8a2f1e 0%, #5a1c0e 100%);
+    animation: recblink 1.2s infinite;
+  }
+  .mini.rec-armed {
+    color: #17120d; border-color: #b8862e;
+    background: linear-gradient(180deg, #ffab40 0%, #d98a2a 100%);
+    animation: armblink 1.6s infinite;
+  }
+  @keyframes armblink { 50% { box-shadow: 0 0 10px 2px rgba(255,171,64,0.55); } }
+  @keyframes recblink { 50% { box-shadow: 0 0 10px 2px rgba(255,80,40,0.5); } }
+</style>
+</head>
+<body>
+<div class="cabinet" id="cab">
+  <div class="wood"></div>
+  <div class="panel">
+    <div class="header">
+      <div>
+        <div class="brand">EMERSON</div>
+        <div class="model">MOOG INFINITY · SOLO GENERATOR Mk.Ⅲ</div>
+      </div>
+      <div class="lamp" id="lamp"></div>
+    </div>
+    <div class="scope-frame">
+      <canvas id="scope" width="640" height="340"></canvas>
+      <div class="readouts">
+        <div class="readout"><span class="label">PHRASE</span><span class="value" id="phraseVal">STANDBY</span></div>
+        <div class="readout"><span class="label">KEY</span><span class="value" id="keyVal">D DORIAN</span></div>
+        <div class="readout"><span class="label">VOICE</span><span class="value" id="voiceVal" style="font-size:11.5px">UNISON DETUNE</span></div>
+        <div class="readout"><span class="label">PATCH</span><span class="value" id="patchVal" style="font-size:11.5px">FAT SAW STACK</span></div>
+        <div class="readout"><span class="label">FURY</span><span class="value" id="rageVal" style="font-size:11.5px">▯▯▯▯▯▯▯▯ SIMMER</span></div>
+        <div class="readout"><span class="label">TEMPO</span><span class="value" id="tempoVal">138 BPM</span></div>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="slider-block">
+        <label class="legend" for="tempoSlider">TEMPO</label>
+        <input type="range" id="tempoSlider" min="110" max="176" value="138">
+        <div class="marks"><span>110</span><span>176</span></div>
+      </div>
+      <div class="slider-block">
+        <label class="legend" for="intSlider">INTENSITY</label>
+        <input type="range" id="intSlider" min="0" max="100" value="55">
+        <div class="marks"><span>BALLAD</span><span>SHRED</span></div>
+      </div>
+      <div class="slider-block">
+        <label class="legend" for="synthVol">SYNTH</label>
+        <input type="range" id="synthVol" min="-12" max="6" value="0" step="1">
+        <div class="marks"><span>-12dB</span><span>+6dB</span></div>
+      </div>
+      <div class="slider-block">
+        <label class="legend" for="bassVol">BASS</label>
+        <input type="range" id="bassVol" min="-18" max="6" value="-4" step="1">
+        <div class="marks"><span>-18dB</span><span>+6dB</span></div>
+      </div>
+      <div class="slider-block">
+        <label class="legend" for="drumVol">DRUMS</label>
+        <input type="range" id="drumVol" min="-12" max="10" value="4" step="1">
+        <div class="marks"><span>-12dB</span><span>+10dB</span></div>
+      </div>
+      <button id="startBtn">START</button>
+    </div>
+    <div class="export-row">
+      <button id="recBtn" class="mini">● REC VIDEO</button>
+      <button id="midiBtn" class="mini">EXPORT MIDI</button>
+    </div>
+    <div id="errLine"></div>
+    <div class="footer">
+      DUAL VOICE · SUS4 / QUARTAL VOCABULARY · STICKY PITCH BEND · POWER TRIO BACKING · ∞ GENERATION
+    </div>
+  </div>
+  <div class="wood"></div>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   EMERSON MOOG INFINITY — スタンドアロン版
+   ============================================================ */
+
+// ---------- 音楽理論データ ----------
+const MODES = {
+  dorian:     { name: "DORIAN",     steps: [0, 2, 3, 5, 7, 9, 10] },
+  aeolian:    { name: "AEOLIAN",    steps: [0, 2, 3, 5, 7, 8, 10] },
+  mixolydian: { name: "MIXOLYDIAN", steps: [0, 2, 4, 5, 7, 9, 10] },
+};
+const KEY_POOL = [
+  { pc: 2, label: "D" }, { pc: 4, label: "E" }, { pc: 7, label: "G" },
+  { pc: 9, label: "A" }, { pc: 0, label: "C" },
+];
+const MODE_POOL = ["dorian", "aeolian", "mixolydian"];
+const PHRASE_LABELS = {
+  susStatement: "SUS4 STATEMENT", quartalCascade: "QUARTAL CASCADE",
+  fastRun: "FAST RUN", cellRun: "SEQUENCE RUN", machineGun: "MACHINE GUN",
+  screamGliss: "SCREAM GLISS", trill: "TRILL", bendCry: "CRY BEND → RUN",
+  hoedown: "HOEDOWN SHUFFLE", tarkusOstinato: "TARKUS OSTINATO",
+  bluesCrush: "BLUES CRUSH", baroqueSeq: "BAROQUE SEQUENZ",
+  fanfare: "FANFARE", keyboardSmear: "KEYBOARD SMEAR", pedalClimb: "PEDAL CLIMB",
+  breath: "— BREATH —",
+};
+const VOICINGS = {
+  unison: { label: "UNISON DETUNE", off: 0 },
+  fourth: { label: "4TH HARMONY",   off: 3 },
+  fifth:  { label: "5TH HARMONY",   off: 4 },
+  octave: { label: "OCTAVE",        off: 7 },
+};
+
+// ---------- Moog IIIc パッチ群 ----------
+// リード: 2〜4フレーズごとに大きく音色を組み替える
+const LEAD_PATCHES = [
+  {
+    name: "FAT SAW STACK",
+    set: {
+      oscillator: { type: "fatsawtooth", count: 3, spread: 26 },
+      filter: { Q: 2.6 },
+      filterEnvelope: { attack: 0.004, baseFrequency: 300, octaves: 3.9, decay: 0.35, sustain: 0.55 },
+    },
+    drive: 0.2, lfo: { depth: 0, freq: 4 }, sub: false, gain: 0,
+  },
+  {
+    name: "PWM SCREAMER",
+    set: {
+      oscillator: { type: "pwm", modulationFrequency: 0.7 },
+      filter: { Q: 5 },
+      filterEnvelope: { attack: 0.003, baseFrequency: 420, octaves: 4.3, decay: 0.22, sustain: 0.42 },
+    },
+    drive: 0.38, lfo: { depth: 350, freq: 6 }, sub: true, gain: -1,
+  },
+  {
+    name: "SYNC GROWL",
+    set: {
+      oscillator: { type: "fmsawtooth", modulationType: "square", harmonicity: 1.02, modulationIndex: 11 },
+      filter: { Q: 3.2 },
+      filterEnvelope: { attack: 0.005, baseFrequency: 300, octaves: 3.8, decay: 0.4, sustain: 0.5 },
+    },
+    drive: 0.5, lfo: { depth: 0, freq: 4 }, sub: true, gain: 5,
+  },
+  {
+    name: "RESONANT WASP",
+    set: {
+      oscillator: { type: "sawtooth" },
+      filter: { Q: 7 },
+      filterEnvelope: { attack: 0.01, baseFrequency: 175, octaves: 4.6, decay: 0.55, sustain: 0.35 },
+    },
+    drive: 0.3, lfo: { depth: 650, freq: 0.35 }, sub: false, gain: 2,
+  },
+  {
+    name: "AM METAL",
+    set: {
+      oscillator: { type: "amsquare", modulationType: "sawtooth", harmonicity: 1.5 },
+      filter: { Q: 3.5 },
+      filterEnvelope: { attack: 0.004, baseFrequency: 350, octaves: 3.8, decay: 0.3, sustain: 0.5 },
+    },
+    drive: 0.42, lfo: { depth: 250, freq: 5 }, sub: false, gain: 1.5,
+  },
+  {
+    name: "HAMMOND C-3 CLEAN",
+    set: {
+      // トーンホイール加算合成(不協和列は引かない、1'だけ少し)
+      oscillator: { type: "custom", partials: [1, 0.9, 0.75, 0.55, 0, 0, 0, 0.55] },
+      envelope: { attack: 0.004, decay: 0.03, sustain: 1, release: 0.05 },
+      filter: { Q: 0.3 },
+      // フィルタースイープなし(octaves≒0)の静的な丸め = トーンホイールの帯域
+      filterEnvelope: { attack: 0.002, baseFrequency: 3200, octaves: 0.01, decay: 0.05, sustain: 1 },
+    },
+    drive: 0.06, lfo: { depth: 0, freq: 4 }, sub: true, gain: 3, hammond: true,
+  },
+  {
+    name: "HAMMOND C-3 O.D.",
+    set: {
+      oscillator: { type: "custom", partials: [1, 0.9, 0.75, 0.55, 0, 0, 0, 0.55] },
+      envelope: { attack: 0.004, decay: 0.03, sustain: 1, release: 0.05 },
+      filter: { Q: 0.3 },
+      filterEnvelope: { attack: 0.002, baseFrequency: 3200, octaves: 0.01, decay: 0.05, sustain: 1 },
+    },
+    drive: 0.3, lfo: { depth: 0, freq: 4 }, sub: true, gain: 2, hammond: true,
+  },
+];
+
+const BASS_PATCHES = [
+  {
+    name: "SQUARE SUB",
+    set: {
+      oscillator: { type: "square" }, filter: { Q: 1 },
+      filterEnvelope: { baseFrequency: 120, octaves: 2.5, decay: 0.2, sustain: 0.4 },
+    },
+    drive: 0.05,
+  },
+  {
+    name: "TAURUS GROWL",
+    set: {
+      oscillator: { type: "fatsawtooth", count: 2, spread: 14 }, filter: { Q: 4 },
+      filterEnvelope: { baseFrequency: 90, octaves: 3.3, decay: 0.16, sustain: 0.3 },
+    },
+    drive: 0.35,
+  },
+  {
+    name: "FM PUNCH",
+    set: {
+      oscillator: { type: "fmsquare", modulationType: "sine", harmonicity: 0.5, modulationIndex: 7 },
+      filter: { Q: 2 },
+      filterEnvelope: { baseFrequency: 100, octaves: 3, decay: 0.18, sustain: 0.35 },
+    },
+    drive: 0.22,
+  },
+  {
+    name: "LAKE PICK BASS",
+    set: {
+      oscillator: { type: "fatsquare", count: 2, spread: 10 },
+      envelope: { attack: 0.002, decay: 0.12, sustain: 0.6, release: 0.18 },
+      filter: { Q: 1.5 },
+      filterEnvelope: { attack: 0.002, baseFrequency: 180, octaves: 2.8, decay: 0.09, sustain: 0.25 },
+    },
+    drive: 0.25,
+  },
+];
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const ri = (a, b) => Math.floor(rnd(a, b + 1));
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const degToMidi = (deg, tonic, steps) => {
+  const oct = Math.floor(deg / 7);
+  const s = ((deg % 7) + 7) % 7;
+  return tonic + oct * 12 + steps[s];
+};
+
+// ---------- フレーズ生成器 ----------
+function genSusStatement() {
+  const vocab = [0, 3, 4, 7, 10, 11];
+  const events = []; let beat = 0;
+  let prev = pick([0, 3, 4]);
+  const arc = (final) => {
+    const n = ri(5, 7);
+    for (let i = 0; i < n; i++) {
+      let d = pick(vocab);
+      if (d === prev && Math.random() < 0.7) d = pick(vocab);
+      prev = d;
+      const dur = Math.random() < 0.25 ? 1 : 0.5;
+      events.push({ beat, deg: d, durBeats: dur, porta: 0.02, vel: rnd(0.75, 0.9), vib: "none" });
+      beat += dur;
+    }
+    events.push({
+      beat, deg: pick([3, 4, 10]), durBeats: final ? rnd(2, 3) : rnd(1, 1.5),
+      porta: 0.05, vel: 0.9, vib: "delayed", scoop: Math.random() < 0.4 ? 1 : 0,
+    });
+    beat += events[events.length - 1].durBeats;
+  };
+  arc(false); // 前半(半終止)
+  arc(true);  // 後半(終止)
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genQuartalCascade() {
+  const events = []; let beat = 0;
+  let down = Math.random() < 0.6;
+  for (let pass = 0; pass < 2; pass++) {
+    let d = down ? ri(9, 12) : ri(-2, 0);
+    const step = down ? -3 : 3;
+    const n = ri(4, 6);
+    for (let i = 0; i < n; i++) {
+      events.push({ beat, deg: d, durBeats: 0.5, porta: 0.015, vel: rnd(0.7, 0.88), vib: "none" });
+      d += step; beat += 0.5;
+      if (Math.random() < 0.35) {
+        events.push({ beat, deg: d - step + 1, durBeats: 0.25, porta: 0.01, vel: 0.7, vib: "none" });
+        beat += 0.25;
+      }
+    }
+    events.push({
+      beat, deg: d, durBeats: pass === 0 ? rnd(1, 1.5) : rnd(1.5, 2.5),
+      porta: 0.08, vel: 0.9, vib: "delayed",
+    });
+    beat += events[events.length - 1].durBeats;
+    down = !down; // 折り返して逆方向へ
+  }
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genFastRun() {
+  const events = []; let beat = 0;
+  let up = Math.random() < 0.55;
+  let cur = up ? ri(-3, 0) : ri(9, 12);
+  for (let pass = 0; pass < 2; pass++) {
+    const span = ri(8, 14);
+    for (let i = 0; i < span; i++) {
+      events.push({ beat, deg: cur, durBeats: 0.25, porta: 0.004,
+        vel: rnd(0.68, 0.85) + i * 0.006, vib: "none" });
+      cur += up ? 1 : -1;
+      beat += 0.25;
+    }
+    if (pass === 0) {
+      // 頂点で一瞬溜めて折り返す
+      events.push({ beat, deg: cur, durBeats: 0.75, porta: 0.02, vel: 0.9, vib: "none" });
+      beat += 0.75;
+      up = !up;
+      cur += up ? 1 : -1;
+    }
+  }
+  events.push({ beat, deg: cur, durBeats: rnd(2, 3), porta: 0.03, vel: 0.92,
+    vib: "delayed", fall: Math.random() < 0.3 });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.25 };
+}
+
+function genCellRun() {
+  const events = []; let beat = 0;
+  let base = ri(-2, 1);
+  const cells = ri(6, 9);
+  for (let c = 0; c < cells; c++) {
+    for (let i = 0; i < 4; i++) {
+      events.push({ beat, deg: base + i, durBeats: 0.25, porta: 0.004, vel: rnd(0.7, 0.85), vib: "none" });
+      beat += 0.25;
+    }
+    base += pick([1, 2]);
+    if (base > 10) base = ri(-1, 2); // 上がりきったら仕切り直し
+  }
+  events.push({ beat, deg: base + 3, durBeats: rnd(2, 3), porta: 0.02, vel: 0.92, vib: "heavy" });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.25 };
+}
+
+function genMachineGun() {
+  const events = []; let beat = 0;
+  let d = pick([4, 7]);
+  for (let volley = 0; volley < 2; volley++) {
+    const n = ri(8, 14);
+    for (let i = 0; i < n; i++) {
+      events.push({ beat, deg: d, durBeats: 0.25, porta: 0.002,
+        vel: 0.7 + (i % 4 === 0 ? 0.18 : 0), vib: "none" });
+      beat += 0.25;
+    }
+    d += pick([3, 4]);
+    const last = volley === 1;
+    events.push({
+      beat, deg: d, durBeats: last ? rnd(2, 3) : rnd(1, 1.5), porta: 0.12,
+      vel: 0.95, vib: last ? "heavy" : "delayed", fall: last && Math.random() < 0.4,
+    });
+    beat += events[events.length - 1].durBeats;
+  }
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genScreamGliss() {
+  const events = []; let beat = 0;
+  const pb = ri(0, 3);
+  [0, 1, 3].forEach((o, i) => {
+    events.push({ beat, deg: pb + o, durBeats: 0.25, porta: 0.01, vel: 0.75 + i * 0.05, vib: "none" });
+    beat += 0.25;
+  });
+  // 絶叫域へグリスアップ
+  events.push({
+    beat, deg: ri(11, 14), durBeats: rnd(2.5, 3.5), porta: rnd(0.22, 0.42),
+    vel: 1.0, vib: "heavy",
+    bend: Math.random() < 0.5 ? { semi: 1, shape: "rise" } : null,
+  });
+  beat += events[events.length - 1].durBeats;
+  // 中音域へグリスダウンして泣きながら着地
+  events.push({
+    beat, deg: ri(4, 6), durBeats: rnd(2, 3), porta: rnd(0.25, 0.4),
+    vel: 0.9, vib: "delayed",
+    bend: { semi: 1, shape: "cry" }, fall: Math.random() < 0.5,
+  });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 1 };
+}
+
+function genTrill() {
+  const events = []; let beat = 0;
+  let base = ri(3, 7);
+  for (let t = 0; t < 2; t++) {
+    const n = ri(10, 16);
+    for (let i = 0; i < n; i++) {
+      events.push({ beat, deg: base + (i % 2), durBeats: 0.125, porta: 0.002, vel: rnd(0.7, 0.82), vib: "none" });
+      beat += 0.125;
+    }
+    if (t === 0) {
+      // 逃げの走句で次のトリル位置へ
+      const esc = ri(3, 5);
+      for (let i = 1; i <= esc; i++) {
+        events.push({ beat, deg: base + i, durBeats: 0.25, porta: 0.004, vel: 0.78, vib: "none" });
+        beat += 0.25;
+      }
+      base += esc;
+    }
+  }
+  events.push({ beat, deg: base - pick([1, 3]), durBeats: rnd(1.8, 2.6), porta: 0.04, vel: 0.88, vib: "delayed" });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genBendCry() {
+  const events = []; let beat = 0;
+  let d = ri(4, 8);
+  const nBends = ri(3, 4);
+  for (let i = 0; i < nBends; i++) {
+    events.push({
+      beat, deg: d, durBeats: rnd(1.5, 2.5), porta: 0.02, vel: 0.9,
+      vib: "delayed", scoop: pick([1, 2]),
+      bend: { semi: pick([1, 2]), shape: pick(["cry", "rise"]) },
+    });
+    beat += events[events.length - 1].durBeats;
+    d += pick([-2, 1, 2, 3]);
+  }
+  const up = Math.random() < 0.6;
+  const span = ri(10, 16);
+  const start = up ? d - span : d + 2;
+  for (let i = 0; i < span; i++) {
+    events.push({ beat, deg: up ? start + i : start - i, durBeats: 0.25,
+      porta: 0.004, vel: rnd(0.72, 0.88), vib: "none" });
+    beat += 0.25;
+  }
+  events.push({
+    beat, deg: up ? start + span : start - span, durBeats: rnd(2, 3), porta: 0.03,
+    vel: 0.95, vib: "heavy", scoop: 2, bend: { semi: 2, shape: "cry" },
+    fall: Math.random() < 0.3,
+  });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genBreath() { return { events: [], lengthBeats: pick([1, 1.5, 2]) }; }
+
+// ---------- 追加ボキャブラリー ----------
+function genHoedown() {
+  // フィドル的シャッフル: 動くメロディと低音ペダルを16分で交互に
+  const events = []; let beat = 0;
+  const pedal = pick([0, -3]);
+  let mel = ri(4, 6);
+  const pairs = ri(10, 16);
+  for (let i = 0; i < pairs; i++) {
+    events.push({ beat, deg: mel, durBeats: 0.25, porta: 0.003, vel: rnd(0.8, 0.9), vib: "none" });
+    beat += 0.25;
+    events.push({ beat, deg: pedal, durBeats: 0.25, porta: 0.003, vel: rnd(0.58, 0.68), vib: "none" });
+    beat += 0.25;
+    mel += pick([1, 1, -1, 2, -2]);
+    if (mel > 11 || mel < 2) mel = ri(4, 7);
+  }
+  events.push({ beat, deg: mel, durBeats: rnd(1.5, 2.5), porta: 0.02, vel: 0.92, vib: "delayed" });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genTarkusOstinato() {
+  // 5音セルの16分オスティナート: 4/4に5音を重ねてクロスリズム、段階転調
+  const events = []; let beat = 0;
+  const shape = pick([[0, 3, 4, 3, 7], [0, 4, 3, 4, 6], [0, 2, 3, 6, 3]]);
+  let base = ri(0, 3);
+  const reps = ri(4, 6);
+  for (let r = 0; r < reps; r++) {
+    shape.forEach((s, i) => {
+      events.push({ beat, deg: base + s, durBeats: 0.25, porta: 0.003,
+        vel: i === 0 ? 0.9 : rnd(0.7, 0.82), vib: "none" });
+      beat += 0.25;
+    });
+    if (r % 2 === 1) base += 1;
+  }
+  events.push({ beat, deg: base + 7, durBeats: rnd(1.5, 2.5), porta: 0.05, vel: 0.95, vib: "heavy" });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genBluesCrush() {
+  // ブルース/ブギー語法: 半音下から潰すクラッシュ、b5経過音
+  const events = []; let beat = 0;
+  const push = (deg, dur, vel, extra) => {
+    events.push(Object.assign({ beat, deg, durBeats: dur, porta: 0.004, vel, vib: "none" }, extra || {}));
+    beat += dur;
+  };
+  for (let rep = 0; rep < 2; rep++) {
+    const oct = rep === 1 && Math.random() < 0.5 ? 7 : 0;
+    push(2 + oct, 0.125, 0.7, { semi: -1 });  // 3度を半音下から潰す
+    push(2 + oct, 0.375, 0.9);
+    push(4 + oct, 0.25, 0.8);
+    push(4 + oct, 0.25, 0.78, { semi: -1 });  // b5経過
+    push(3 + oct, 0.25, 0.76);
+    push(0 + oct, 0.5, 0.85);
+    push(6 + oct, 0.25, 0.8);
+    push(7 + oct, 0.5, 0.9);
+  }
+  events.push({ beat, deg: 4, durBeats: rnd(1.5, 2.2), porta: 0.04, vel: 0.9, vib: "delayed", scoop: 1 });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genBaroqueSeq() {
+  // バロック風ゼクエンツ: 4音音型を段階下降で反復
+  const events = []; let beat = 0;
+  let base = ri(7, 10);
+  const shape = pick([[3, 2, 3, 0], [0, 2, 1, 3], [4, 3, 1, 0]]);
+  const reps = ri(4, 6);
+  for (let r = 0; r < reps; r++) {
+    for (const s of shape) {
+      events.push({ beat, deg: base + s, durBeats: 0.25, porta: 0.003, vel: rnd(0.72, 0.84), vib: "none" });
+      beat += 0.25;
+    }
+    base -= 1;
+  }
+  events.push({ beat, deg: base + shape[0], durBeats: rnd(1.5, 2.5), porta: 0.02, vel: 0.88, vib: "delayed" });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genFanfare() {
+  // 付点リズムの大宣言(4度/5度ハモリ強制): 長 - 短短 - 跳躍 - 長
+  const events = []; let beat = 0;
+  let d = pick([0, 4]);
+  for (let rep = 0; rep < 2; rep++) {
+    events.push({ beat, deg: d, durBeats: 1.5, porta: 0.02, vel: 0.95, vib: "delayed" }); beat += 1.5;
+    events.push({ beat, deg: d + 3, durBeats: 0.5, porta: 0.01, vel: 0.85, vib: "none" }); beat += 0.5;
+    events.push({ beat, deg: d + 4, durBeats: 0.5, porta: 0.01, vel: 0.88, vib: "none" }); beat += 0.5;
+    d += pick([3, 4]);
+  }
+  events.push({
+    beat, deg: d, durBeats: rnd(2.5, 3.5), porta: 0.03, vel: 1.0,
+    vib: "heavy", scoop: Math.random() < 0.4 ? 1 : 0,
+  });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genKeyboardSmear() {
+  // 鍵盤を掌でなぎ払う32分スイープ→絶叫ホールド
+  const events = []; let beat = 0;
+  const span = ri(12, 16);
+  const start = ri(-3, 0);
+  for (let i = 0; i < span; i++) {
+    events.push({ beat, deg: start + i, durBeats: 0.125, porta: 0.002,
+      vel: 0.55 + (i / span) * 0.4, vib: "none" });
+    beat += 0.125;
+  }
+  events.push({
+    beat, deg: start + span, durBeats: rnd(2.5, 3.5), porta: 0.02, vel: 1.0,
+    vib: "heavy", bend: Math.random() < 0.5 ? { semi: 1, shape: "rise" } : null, fall: true,
+  });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+function genPedalClimb() {
+  // オルガン的ペダルポイント: 低音ペダルと上昇ラインを8分で交互に
+  const events = []; let beat = 0;
+  let top = ri(3, 5);
+  const pairs = ri(6, 9);
+  for (let i = 0; i < pairs; i++) {
+    events.push({ beat, deg: 0, durBeats: 0.5, porta: 0.01, vel: 0.8, vib: "none" });
+    beat += 0.5;
+    events.push({ beat, deg: top, durBeats: 0.5, porta: 0.01, vel: rnd(0.75, 0.88), vib: "none" });
+    beat += 0.5;
+    top += pick([1, 1, 2]);
+  }
+  events.push({ beat, deg: top, durBeats: rnd(1.8, 2.8), porta: 0.05, vel: 0.95, vib: "heavy" });
+  beat += events[events.length - 1].durBeats;
+  return { events, lengthBeats: Math.ceil(beat * 2) / 2 + 0.5 };
+}
+
+const GENERATORS = {
+  susStatement: genSusStatement, quartalCascade: genQuartalCascade,
+  fastRun: genFastRun, cellRun: genCellRun, machineGun: genMachineGun,
+  screamGliss: genScreamGliss, trill: genTrill, bendCry: genBendCry,
+  hoedown: genHoedown, tarkusOstinato: genTarkusOstinato,
+  bluesCrush: genBluesCrush, baroqueSeq: genBaroqueSeq,
+  fanfare: genFanfare, keyboardSmear: genKeyboardSmear, pedalClimb: genPedalClimb,
+  breath: genBreath,
+};
+
+function pickPhraseType(intensity, lastType, berserk, hammond) {
+  const w = {
+    susStatement:  1.0 - intensity * 0.6,
+    quartalCascade: 0.8,
+    fastRun:       0.3 + intensity * 1.2,
+    cellRun:       0.25 + intensity * 1.0,
+    machineGun:    0.2 + intensity * 0.9,
+    screamGliss:   0.5 + intensity * 0.4,
+    trill:         0.3 + intensity * 0.5,
+    bendCry:       0.55 + intensity * 0.7,
+    hoedown:       0.3 + intensity * 0.7,
+    tarkusOstinato: 0.35 + intensity * 0.8,
+    bluesCrush:    0.4 + intensity * 0.3,
+    baroqueSeq:    0.4 + intensity * 0.4,
+    fanfare:       0.45 + intensity * 0.2,
+    keyboardSmear: 0.15 + intensity * 0.9,
+    pedalClimb:    0.35 + intensity * 0.4,
+    breath:        0.7 - intensity * 0.4,
+  };
+  if (berserk) {
+    // BERSERK: 息継ぎなし、速弾き・連打・絶叫に全振り
+    w.fastRun *= 1.6; w.machineGun *= 1.6; w.bendCry *= 1.3; w.screamGliss *= 1.3;
+    w.keyboardSmear *= 1.5; w.tarkusOstinato *= 1.4;
+    w.susStatement *= 0.25; w.fanfare *= 0.4; w.breath = 0;
+  }
+  if (hammond) {
+    // Hammondセクション: オルガン語法に寄せ、ベンド/グリス前提の型を抑制
+    w.bluesCrush *= 1.8; w.pedalClimb *= 1.8; w.baroqueSeq *= 1.6;
+    w.trill *= 1.4; w.hoedown *= 1.3; w.keyboardSmear *= 1.3;
+    w.screamGliss *= 0.1; w.bendCry *= 0.1;
+  }
+  if (lastType && w[lastType] !== undefined) w[lastType] *= 0.3;
+  if (lastType === "breath") w.breath = 0;
+  const total = Object.values(w).reduce((a, b) => a + b, 0);
+  let r = Math.random() * total;
+  for (const [k, v] of Object.entries(w)) { r -= v; if (r <= 0) return k; }
+  return "susStatement";
+}
+
+function pickVoicing(type) {
+  if (type === "fanfare") return pick(["fourth", "fifth"]); // ファンファーレは常にハモる
+  if (type === "baroqueSeq") return pick(["unison", "fourth", "fourth"]); // オルガンのミクスチャー風
+  if (type === "tarkusOstinato") return pick(["unison", "unison", "octave"]);
+  if (["screamGliss", "machineGun", "bendCry", "trill", "bluesCrush",
+       "hoedown", "keyboardSmear", "pedalClimb"].includes(type)) return "unison";
+  if (type === "susStatement" || type === "quartalCascade")
+    return pick(["unison", "fourth", "fifth"]);
+  if (type === "fastRun" || type === "cellRun")
+    return pick(["unison", "unison", "octave", "fourth"]);
+  return "unison";
+}
+
+// ---------- 状態 ----------
+const nodes = {};
+const ms = {
+  tonicPc: 2, mode: "dorian", leadTonic: 62, bassTonic: 38,
+  phraseCount: 0, lastType: null, barCount: 0, voicing: "unison",
+  leadPatch: 0, patchTimer: 2, subVoice: false, heavy: false, hammond: false, leslieFast: true,
+  rage: 0.5, rageStep: 0, stage: "BOIL", baseBpm: 138, berserk: false,
+};
+// キャンバス描画用のテレメトリ
+const viz = { patch: "FAT SAW STACK", heavy: false, key: "D DORIAN", stage: "BOIL", rage: 0.5 };
+// 鍵盤表示用のアクティブノート {m, t0, t1}
+const activeNotes = [];
+// MIDIレコーダ(演奏中のリード2声を常時記録)
+const midiRec = { events: [], startCtx: 0 };
+let intensity = 0.55;
+let leadVolDb = 0;
+let bassVolDb = -4;
+let drumVolDb = 4;
+let running = false;
+let built = false;
+let rafId = 0;
+
+const $ = (id) => document.getElementById(id);
+
+// エラーを画面上にも表示(devtoolsなしで報告できるように)
+function reportErr(err) {
+  const el = $("errLine");
+  if (el) {
+    el.style.display = "block";
+    el.textContent = "ERR: " + (err && err.message ? err.message : String(err));
+  }
+}
+window.addEventListener("error", (e) => reportErr(e.error || e.message));
+
+// 全オーディオコールバック用の防護壁: 例外がTransportのクロックを殺すのを防ぐ
+function safe(fn) {
+  return function () {
+    try { return fn.apply(this, arguments); }
+    catch (err) {
+      console.error("audio callback error:", err);
+      reportErr(err);
+    }
+  };
+}
+
+// 指定ティックで描画スレッド処理を正しく予約する
+// (Draw.scheduleはAudioContext絶対秒を要求するため、Transportイベント経由で実時刻を渡す)
+function drawAt(tick, fn) {
+  Tone.Transport.scheduleOnce(safe((time) => {
+    Tone.Draw.schedule(safe(fn), time);
+  }), tick + "i");
+}
+
+// ---------- オーディオ構築 ----------
+async function buildAudio() {
+  await Tone.start();
+  const n = nodes;
+
+  n.limiter = new Tone.Limiter(-1).toDestination();
+  // 録画用: マスターをMediaStreamにも分岐
+  n.recDest = Tone.getContext().rawContext.createMediaStreamDestination();
+  n.limiter.connect(n.recDest);
+  n.comp = new Tone.Compressor({ threshold: -14, ratio: 3 }).connect(n.limiter);
+  n.analyser = new Tone.Analyser("waveform", 1024);
+  n.comp.connect(n.analyser);
+
+  n.reverb = new Tone.Reverb({ decay: 7.5, preDelay: 0.02, wet: 0.42 }).connect(n.comp);
+  await n.reverb.ready;
+
+  const leadConfig = {
+    oscillator: { type: "fatsawtooth", count: 3, spread: 16 },
+    envelope: { attack: 0.004, decay: 0.12, sustain: 0.85, release: 0.25 },
+    filter: { type: "lowpass", rolloff: -24, Q: 2.2 },
+    filterEnvelope: {
+      attack: 0.004, decay: 0.35, sustain: 0.55, release: 0.4,
+      baseFrequency: 320, octaves: 3.6,
+    },
+  };
+  n.lead = new Tone.MonoSynth(Object.assign({}, leadConfig, { volume: -7 }));
+  n.lead2 = new Tone.MonoSynth(Object.assign({}, leadConfig, { volume: -8.5 }));
+  n.lead.detune.value = -7;
+  n.lead2.detune.value = 9;
+  n.panL = new Tone.Panner(-0.14);
+  n.panR = new Tone.Panner(0.14);
+  n.leadBus = new Tone.Gain(1);
+  n.leadBus.gain.value = Tone.dbToGain(leadVolDb);
+  n.dist = new Tone.Distortion(0.14);
+  n.vib = new Tone.Vibrato({ frequency: 5.6, depth: 0.06 });
+  // レスリー用トレモロ(振幅変調・ステレオ逆相=回転感)。Moog時はdepth 0
+  n.trem = new Tone.Tremolo({ frequency: 6.6, depth: 0, spread: 180 }).start();
+  n.delay = new Tone.PingPongDelay({ delayTime: "8n.", feedback: 0.28, wet: 0.18 });
+  n.lead.chain(n.panL, n.leadBus);
+  n.lead2.chain(n.panR, n.leadBus);
+  n.leadBus.chain(n.dist, n.vib, n.trem, n.delay, n.reverb);
+
+  // Hammond用レイヤー: キークリック(接点ノイズ)とハーモニック・パーカッション
+  n.keyClick = new Tone.NoiseSynth({
+    volume: -20, noise: { type: "white" },
+    envelope: { attack: 0.001, decay: 0.006, sustain: 0 },
+  });
+  n.keyClickFilter = new Tone.Filter(2500, "highpass");
+  n.keyClick.chain(n.keyClickFilter, n.leadBus);
+  n.hPerc = new Tone.Synth({
+    volume: -10,
+    oscillator: { type: "sine" },
+    envelope: { attack: 0.001, decay: 0.18, sustain: 0, release: 0.01 },
+  }).connect(n.leadBus);
+
+  // Hammond専用ペア: Moogとオシレータを共有しない=型変更事故を構造的に排除
+  const HSET = LEAD_PATCHES[5].set;
+  n.hLead = new Tone.MonoSynth(Object.assign({ volume: -7 }, HSET));
+  n.hLead2 = new Tone.MonoSynth(Object.assign({ volume: -8.5 }, HSET));
+  n.hLead.detune.value = -4;
+  n.hLead2.detune.value = 6;
+  n.hLead.connect(n.panL);
+  n.hLead2.connect(n.panR);
+
+  // フィルターLFO(パッチごとに深さ/速さ変化)とフレーズ単位スイープ、凶暴度による明るさ
+  n.fLfo = new Tone.LFO({ frequency: 4, min: 0, max: 0 }).start();
+  n.fSweep = new Tone.Signal(0);
+  n.fRage = new Tone.Signal(0);
+  [n.lead, n.lead2].forEach((s) => {
+    n.fLfo.connect(s.filter.frequency);
+    n.fSweep.connect(s.filter.frequency);
+    n.fRage.connect(s.filter.frequency);
+  });
+
+  // ベース3層構造: 本体+サブオシレータ(ズシン)+ピッククリック、バスで一括音量
+  n.bassBus = new Tone.Gain(1);
+  n.bassBus.gain.value = Tone.dbToGain(bassVolDb);
+  n.bassDist = new Tone.Distortion(0.05);
+  n.bassEQ = new Tone.EQ3({ low: 4, mid: 0, high: 1.5, lowFrequency: 120, highFrequency: 2000 });
+  n.bassBus.chain(n.bassDist, n.bassEQ, n.comp);
+  n.bass = new Tone.MonoSynth({
+    volume: -2,
+    oscillator: { type: "square" },
+    envelope: { attack: 0.005, decay: 0.15, sustain: 0.7, release: 0.22 },
+    filter: { type: "lowpass", Q: 1 },
+    filterEnvelope: { attack: 0.005, decay: 0.2, sustain: 0.4, baseFrequency: 120, octaves: 2.5 },
+  }).connect(n.bassBus);
+  n.bassSub = new Tone.MonoSynth({
+    volume: -5,
+    oscillator: { type: "sine" },
+    envelope: { attack: 0.006, decay: 0.2, sustain: 0.8, release: 0.3 },
+    filter: { type: "lowpass", Q: 0.5 },
+    filterEnvelope: { attack: 0.005, decay: 0.1, sustain: 1, baseFrequency: 200, octaves: 0.5 },
+  }).connect(n.bassBus);
+  n.pickNoise = new Tone.NoiseSynth({
+    volume: -13, noise: { type: "white" },
+    envelope: { attack: 0.001, decay: 0.018, sustain: 0 },
+  });
+  n.pickFilter = new Tone.Filter(2500, "bandpass");
+  n.pickNoise.chain(n.pickFilter, n.bassBus);
+
+  n.organ = new Tone.PolySynth(Tone.Synth, {
+    volume: -17,
+    oscillator: { type: "sine" },
+    envelope: { attack: 0.01, decay: 0.3, sustain: 0.6, release: 0.4 },
+  });
+  n.organDist = new Tone.Distortion(0.3);
+  n.organ.chain(n.organDist, n.reverb);
+
+  // ドラムは軽く歪ませたバス→グルーコンプ→専用ルームリバーブへ
+  n.drumBus = new Tone.Gain(1);
+  n.drumBus.gain.value = Tone.dbToGain(drumVolDb);
+  n.drumDist = new Tone.Distortion(0.14);
+  n.drumComp = new Tone.Compressor({ threshold: -18, ratio: 4, attack: 0.003, release: 0.12 });
+  n.drumVerb = new Tone.Reverb({ decay: 1.8, preDelay: 0.01, wet: 0.22 });
+  n.drumBus.chain(n.drumDist, n.drumComp, n.drumVerb, n.comp);
+  await n.drumVerb.ready;
+
+  // キック: 胴鳴り+ビーターの「カツッ」
+  n.kick = new Tone.MembraneSynth({
+    volume: -7, pitchDecay: 0.035, octaves: 5,
+    envelope: { attack: 0.001, decay: 0.35, sustain: 0 },
+  }).connect(n.drumBus);
+  n.kickClick = new Tone.NoiseSynth({
+    volume: -19, noise: { type: "white" },
+    envelope: { attack: 0.001, decay: 0.008, sustain: 0 },
+  });
+  n.kickClickFilter = new Tone.Filter(3500, "highpass");
+  n.kickClick.chain(n.kickClickFilter, n.drumBus);
+
+  // スネア2層: 響き線ノイズ(減衰は打撃強度で可変)+胴のトーン
+  n.snare = new Tone.NoiseSynth({
+    volume: -12, noise: { type: "white" },
+    envelope: { attack: 0.001, decay: 0.16, sustain: 0 },
+  });
+  n.snareFilter = new Tone.Filter(1400, "highpass");
+  n.snare.chain(n.snareFilter, n.drumBus);
+  n.snareTone = new Tone.MembraneSynth({
+    volume: -13, pitchDecay: 0.008, octaves: 1.5,
+    envelope: { attack: 0.001, decay: 0.09, sustain: 0 },
+  }).connect(n.drumBus);
+
+  // ハット: 金属質の非整数倍音(MetalSynth)+空気感のノイズ薄皮
+  n.hatMetal = new Tone.MetalSynth({
+    volume: -22, envelope: { attack: 0.001, decay: 0.045, release: 0.01 },
+    harmonicity: 5.1, modulationIndex: 32, resonance: 4000, octaves: 1.5,
+  }).connect(n.drumBus);
+  n.hat = new Tone.NoiseSynth({
+    volume: -27, noise: { type: "white" },
+    envelope: { attack: 0.001, decay: 0.035, sustain: 0 },
+  });
+  n.hatFilter = new Tone.Filter(9000, "highpass");
+  n.hat.chain(n.hatFilter, n.drumBus);
+
+  // 共鳴バズ: キック/タムに反応するスネア響き線
+  n.buzz = new Tone.NoiseSynth({
+    volume: -28, noise: { type: "white" },
+    envelope: { attack: 0.002, decay: 0.06, sustain: 0 },
+  });
+  n.buzzFilter = new Tone.Filter(1400, "bandpass");
+  n.buzz.chain(n.buzzFilter, n.drumBus);
+
+  // パーマー装備: タム(音程可変)とクラッシュ
+  n.tom = new Tone.MembraneSynth({
+    volume: -8, pitchDecay: 0.06, octaves: 3,
+    envelope: { attack: 0.001, decay: 0.3, sustain: 0 },
+  }).connect(n.drumBus);
+  n.crash = new Tone.NoiseSynth({
+    volume: -16, noise: { type: "white" },
+    envelope: { attack: 0.001, decay: 1.1, sustain: 0 },
+  });
+  n.crashFilter = new Tone.Filter(4500, "highpass");
+  n.crash.chain(n.crashFilter, n.drumBus);
+
+  built = true;
+}
+
+// ---------- パッチ適用 ----------
+const LEAD_V1 = -7, LEAD_V2 = -8.5;
+
+// レスリー回転数(SLOW⇔FAST)。実機同様、切替はランプで滑らかに
+function setLeslie(fast) {
+  ms.leslieFast = fast;
+  nodes.trem.frequency.rampTo(fast ? 6.6 : 0.8, fast ? 0.9 : 1.7);
+  if (ms.hammond) {
+    nodes.vib.frequency.rampTo(fast ? 6.6 : 0.8, fast ? 0.9 : 1.7);
+    nodes.trem.depth.rampTo(fast ? 0.45 : 0.3, 0.4);
+  }
+}
+
+function applyLeadPatch(i) {
+  const p = LEAD_PATCHES[i];
+  ms.subVoice = p.sub;
+  ms.hammond = !!p.hammond;
+  if (p.hammond) {
+    // Hammondペアへ持ち替え: Moog側は確実にリリース
+    try { nodes.lead.triggerRelease(); nodes.lead2.triggerRelease(); } catch (e) {}
+    nodes.hLead.volume.rampTo(LEAD_V1 + (p.gain || 0), 0.08);
+    nodes.hLead2.volume.rampTo(LEAD_V2 + (p.gain || 0), 0.08);
+    nodes.dist.distortion = p.drive;
+    nodes.delay.wet.rampTo(0.04, 0.2);
+    setLeslie(ms.rage > 0.5);
+  } else {
+    // Moogペアへ復帰: Hammond側は確実にリリース
+    try { nodes.hLead.triggerRelease(); nodes.hLead2.triggerRelease(); } catch (e) {}
+    nodes.lead.set(p.set);
+    nodes.lead2.set(p.set);
+    nodes.lead.volume.rampTo(LEAD_V1 + (p.gain || 0), 0.08);
+    nodes.lead2.volume.rampTo(LEAD_V2 + (p.gain || 0), 0.08);
+    nodes.dist.distortion = p.drive;
+    nodes.fLfo.frequency.value = p.lfo.freq;
+    nodes.fLfo.min = -p.lfo.depth;
+    nodes.fLfo.max = p.lfo.depth;
+    nodes.vib.frequency.value = 5.6;
+    nodes.trem.depth.rampTo(0, 0.15);
+    nodes.delay.wet.rampTo(0.18, 0.2);
+  }
+  updatePatchBay(p);
+}
+
+// ---------- Moog IIIc パネルモデル ----------
+const OSC_LABELS = {
+  fatsawtooth: "FAT SAW ×3", pwm: "PULSE / PWM", fmsawtooth: "SAW SYNC-FM",
+  sawtooth: "SAW", amsquare: "SQUARE AM", custom: "TONEWHEELS + PERC 3RD",
+};
+const PANEL_H = 200;
+const KNOBS = {
+  osc1:    { x: 62,  y: 58,  r: 13, label: "RANGE" },
+  osc2:    { x: 174, y: 58,  r: 13, label: "RANGE" },
+  envA:    { x: 284, y: 58,  r: 11, label: "T1" },
+  envD:    { x: 326, y: 58,  r: 11, label: "T2" },
+  envS:    { x: 368, y: 58,  r: 11, label: "E.SUS" },
+  lfoRate: { x: 440, y: 58,  r: 11, label: "RATE" },
+  lfoDepth:{ x: 488, y: 58,  r: 11, label: "AMOUNT" },
+  cutoff:  { x: 72,  y: 154, r: 19, label: "FREQUENCY" },
+  reso:    { x: 148, y: 154, r: 13, label: "REGEN" },
+  drive:   { x: 306, y: 152, r: 15, label: "DRIVE" },
+};
+const JACKS = {
+  osc1out: { x: 112, y: 80,  label: "OUT" },
+  sync2:   { x: 222, y: 34,  label: "MOD" },
+  osc2out: { x: 222, y: 80,  label: "OUT" },
+  envOut:  { x: 392, y: 80,  label: "OUT" },
+  lfoOut:  { x: 504, y: 80,  label: "OUT" },
+  filtIn:  { x: 212, y: 128, label: "IN" },
+  filtCtl: { x: 212, y: 152, label: "CTL" },
+  filtOut: { x: 212, y: 176, label: "OUT" },
+  vcaIn:   { x: 372, y: 132, label: "IN" },
+  vcaOut:  { x: 372, y: 170, label: "OUT" },
+  mainIn:  { x: 436, y: 176, label: "" },
+};
+// パッチごとのケーブル配線
+const CABLE_SETS = {
+  "FAT SAW STACK": [["osc1out","filtIn"],["osc2out","filtIn"],["envOut","filtCtl"],["filtOut","vcaIn"],["vcaOut","mainIn"]],
+  "PWM SCREAMER":  [["osc1out","filtIn"],["osc2out","filtIn"],["lfoOut","filtCtl"],["envOut","filtCtl"],["filtOut","vcaIn"],["vcaOut","mainIn"]],
+  "SYNC GROWL":    [["osc1out","sync2"],["osc2out","filtIn"],["envOut","filtCtl"],["filtOut","vcaIn"],["vcaOut","mainIn"]],
+  "RESONANT WASP": [["osc1out","filtIn"],["lfoOut","filtCtl"],["envOut","filtCtl"],["filtOut","vcaIn"],["vcaOut","mainIn"]],
+  "AM METAL":      [["osc1out","sync2"],["osc2out","filtIn"],["lfoOut","filtCtl"],["envOut","filtCtl"],["filtOut","vcaIn"],["vcaOut","mainIn"]],
+  "HAMMOND C-3 CLEAN": [["vcaOut","mainIn"]], // 別の鍵盤へ持ち替え中(IIIcはほぼ素通し)
+  "HAMMOND C-3 O.D.":  [["vcaOut","mainIn"]],
+};
+const CABLE_COLORS = ["#191919", "#5a1f16", "#3a3a46", "#4a3520"];
+
+const panel = {
+  targets: { osc1: 0.5, osc2: 0.5, envA: 0.3, envD: 0.55, envS: 0.55,
+             cutoff: 0.43, reso: 0.33, lfoRate: 0.65, lfoDepth: 0, drive: 0.24 },
+  now:     { osc1: 0.5, osc2: 0.5, envA: 0.3, envD: 0.55, envS: 0.55,
+             cutoff: 0.43, reso: 0.33, lfoRate: 0.65, lfoDepth: 0, drive: 0.24 },
+  oscLabel: "FAT SAW ×3", sub: false,
+  cables: CABLE_SETS["FAT SAW STACK"],
+};
+
+function updatePatchBay(p) {
+  panel.oscLabel = OSC_LABELS[p.set.oscillator.type] || p.set.oscillator.type.toUpperCase();
+  panel.sub = !!p.sub;
+  const t = panel.targets;
+  t.cutoff = (p.set.filterEnvelope.baseFrequency - 150) / 350;
+  t.reso = p.set.filter.Q / 8;
+  t.envA = Math.min(1, p.set.filterEnvelope.attack / 0.012);
+  t.envD = Math.min(1, p.set.filterEnvelope.decay / 0.6);
+  t.envS = p.set.filterEnvelope.sustain;
+  t.lfoRate = (p.lfo.freq - 0.3) / 5.7;
+  t.lfoDepth = p.lfo.depth / 650;
+  t.osc2 = p.sub ? 0.25 : 0.5;
+  panel.cables = CABLE_SETS[p.name] || CABLE_SETS["FAT SAW STACK"];
+}
+
+function applyBassPatch(i) {
+  const p = BASS_PATCHES[i];
+  nodes.bass.set(p.set);
+  nodes.bassDist.distortion = p.drive;
+}
+
+function applyOrganMode(heavy) {
+  if (heavy) {
+    nodes.organ.set({ oscillator: { type: "fatsquare", count: 2, spread: 12 }, volume: -14 });
+    nodes.organDist.distortion = 0.55;
+  } else {
+    nodes.organ.set({ oscillator: { type: "sine" }, volume: -17 });
+    nodes.organDist.distortion = 0.3;
+  }
+}
+
+// ---------- ベースライン生成・進化システム ----------
+// 1小節(8分×8スロット)のパターンを生成し、セクションごとに
+// 新規生成または既存パターンの変異でバンクに蓄積していく
+const bassBank = [];
+let bassPattern = null;
+
+function bassTones() {
+  const third = MODES[ms.mode].steps[2]; // 旋法に応じた3度(短/長)
+  return [0, 7, 10, 5, 12, third];
+}
+
+function genBassPattern(style) {
+  const T = bassTones();
+  const p = new Array(8).fill(null);
+  const S = (i, off, vel) => { p[i] = { off, vel }; };
+  if (style === "pump") {
+    // ルート連打+後半で動く
+    for (let i = 0; i < 8; i++) S(i, 0, rnd(0.68, 0.8));
+    S(4, pick([10, 7]), 0.82); S(6, pick([7, 5]), 0.78); S(7, pick([10, T[5]]), 0.85);
+  } else if (style === "riff") {
+    // 輪郭を描くリフ
+    const contour = [0, 0, T[5], 5, 7, pick([5, 10]), T[5], pick([0, 10])];
+    contour.forEach((off, i) => S(i, off, rnd(0.7, 0.88)));
+    if (Math.random() < 0.4) p[3] = null;
+  } else if (style === "octave") {
+    // オクターブ往復
+    [0, 12, 0, 12, 0, 12, 10, 7].forEach((off, i) => S(i, off, i % 2 ? 0.72 : 0.85));
+  } else if (style === "lake") {
+    // レイク風カウンターライン: ウォーク+クロマチック・アプローチ
+    const contour = pick([
+      [0, 12, 10, 7, 5, T[5], 5, 6],
+      [0, 0, T[5], 5, 7, 10, 11, 12],
+      [12, 10, 7, 5, T[5], 5, 7, 10],
+    ]);
+    contour.forEach((off, i) => S(i, off, rnd(0.72, 0.88)));
+    if (Math.random() < 0.4 && p[7]) p[7].dbl = true; // 次小節への16分ピックアップ
+  } else {
+    // シンコペ(休符入り)
+    [0, null, 0, 10, null, 0, 7, null].forEach((off, i) => {
+      if (off !== null) S(i, off, rnd(0.72, 0.9));
+    });
+    if (Math.random() < 0.5 && p[3]) p[3].dbl = true;
+  }
+  p[0] = p[0] || { off: 0, vel: 0.9 };
+  return p;
+}
+
+function mutateBass(src) {
+  const q = src.map((s) => (s ? Object.assign({}, s) : null));
+  const T = bassTones();
+  const ops = ri(1, 2);
+  for (let k = 0; k < ops; k++) {
+    const i = ri(0, 7);
+    const op = ri(0, 3);
+    if (op === 0) q[i] = { off: pick(T), vel: rnd(0.68, 0.9) };          // 音を差し替え
+    else if (op === 1 && i % 4 !== 0) q[i] = null;                        // 休符化(拍頭は保護)
+    else if (op === 2) { const j = ri(0, 7); const t = q[i]; q[i] = q[j]; q[j] = t; } // 入れ替え
+    else if (q[i]) q[i].dbl = !q[i].dbl;                                  // 16分割り
+  }
+  if (!q[0]) q[0] = { off: 0, vel: 0.9 };
+  return q;
+}
+
+function newBassSection() {
+  if (!bassBank.length || Math.random() < 0.45) {
+    bassPattern = genBassPattern(pick(["pump", "riff", "octave", "sync", "lake", "lake"]));
+  } else {
+    bassPattern = mutateBass(pick(bassBank));
+  }
+  bassBank.push(bassPattern);
+  if (bassBank.length > 24) bassBank.splice(0, bassBank.length - 24);
+}
+
+// ---------- 凶暴度(FURY)システム ----------
+// BOIL(0.5)から開始 → 8フレーズでMELTDOWN → さらにBERSERK(1.3)へ突入 → 温めのクールダウン → 再上昇
+const RAGE_START = 0.5, R_RISE = 8, R_MELT = 4, R_BERSERK = 4;
+function advanceRage() {
+  const cyc = R_RISE + R_MELT + R_BERSERK + 1;
+  const c = ms.rageStep % cyc;
+  ms.berserk = false;
+  if (c < R_RISE) {
+    ms.rage = RAGE_START + (c / R_RISE) * (1 - RAGE_START);
+    ms.stage = ms.rage < 0.66 ? "BOIL" : "FURY";
+  } else if (c < R_RISE + R_MELT) {
+    ms.rage = 1;
+    ms.stage = "MELTDOWN";
+  } else if (c < R_RISE + R_MELT + R_BERSERK) {
+    ms.rage = 1.3;
+    ms.stage = "BERSERK";
+    ms.berserk = true;
+  } else {
+    ms.rage = 0.35;
+    ms.stage = "COOLDOWN";
+  }
+  ms.rageStep++;
+}
+
+function pickLeadPatchIdx() {
+  const r = ms.rage;
+  const pool = r > 1.1 ? [1, 2]           // BERSERK: PWM SCREAMER / SYNC GROWLのみ
+    : r > 0.7 ? [1, 2, 4]
+    : r > 0.35 ? [0, 1, 3, 4] : [0, 3];
+  let li;
+  do { li = pick(pool); } while (li === ms.leadPatch && pool.length > 1);
+  return li;
+}
+
+// ---------- バッキング ----------
+function buildBacking() {
+  const n = nodes;
+  n.bassSeq = new Tone.Sequence(safe((time, step) => {
+    if (!bassPattern) return;
+    const s = bassPattern[step];
+    if (!s) return;
+    const midi = ms.bassTonic + s.off;
+    const vel = Math.min(1, (s.vel || 0.75) * (step % 4 === 0 ? 1.12 : 1));
+    const freq = Tone.Frequency(midi, "midi");
+    const subFreq = Tone.Frequency(Math.max(24, midi - 12), "midi");
+    if (s.dbl) {
+      const half = Tone.Time("16n").toSeconds();
+      n.bass.triggerAttackRelease(freq, "32n", time, vel);
+      n.bassSub.triggerAttackRelease(subFreq, "32n", time, vel * 0.85);
+      n.pickNoise.triggerAttackRelease("32n", time, vel * 0.9);
+      n.bass.triggerAttackRelease(freq, "32n", time + half, vel * 0.8);
+      n.bassSub.triggerAttackRelease(subFreq, "32n", time + half, vel * 0.68);
+      n.pickNoise.triggerAttackRelease("32n", time + half, vel * 0.7);
+    } else {
+      n.bass.triggerAttackRelease(freq, "8n", time, vel);
+      n.bassSub.triggerAttackRelease(subFreq, "8n", time, vel * 0.85);
+      n.pickNoise.triggerAttackRelease("32n", time, vel * 0.9);
+    }
+  }), [0, 1, 2, 3, 4, 5, 6, 7], "8n");
+
+  // カール・パーマー・エンジン(ヒューマナイズ版)
+  // 一打ごとに音程±/音量±/タイミング±msを揺らし、強打ほど明るく長く鳴らす
+  const J = (msRange) => (Math.random() * 2 - 1) * msRange / 1000;
+  const hitKick = (time, v) => {
+    const t = time + J(1.5);
+    n.kick.triggerAttackRelease(
+      Tone.Frequency("C1").toFrequency() * rnd(0.985, 1.015), "16n", t, v * rnd(0.9, 1.05));
+    n.kickClick.triggerAttackRelease("64n", t, v * 0.7);
+    n.buzz.triggerAttackRelease("32n", t + 0.002, 0.25); // スネア共鳴
+  };
+  const hitSnare = (time, v, ghost) => {
+    const t = time + (ghost ? J(6) : 0.005 + J(2)); // バックビートはレイドバック
+    // フラム(装飾打)は本打より早い時刻なので必ず先に予約する
+    if (!ghost && Math.random() < 0.08) {
+      n.snare.triggerAttackRelease("32n", t - 0.025, 0.3);
+      n.snareTone.triggerAttackRelease(180, "32n", t - 0.025, 0.3);
+    }
+    n.snare.envelope.decay = ghost ? 0.08 : 0.13 + v * 0.1;
+    n.snareFilter.frequency.setValueAtTime(1000 + v * 900, t); // 強打ほど明るい
+    n.snare.triggerAttackRelease("16n", t, v * rnd(0.9, 1.06));
+    n.snareTone.triggerAttackRelease(185 * rnd(0.98, 1.02), "32n", t, ghost ? v * 0.8 : v * 0.55);
+  };
+  const hitHat = (time, v, open) => {
+    const t = time + J(3);
+    n.hatMetal.envelope.decay = open ? 0.28 : rnd(0.035, 0.055);
+    n.hat.envelope.decay = open ? 0.22 : 0.03;
+    n.hatMetal.triggerAttackRelease(320 * rnd(0.97, 1.03), open ? "8n" : "32n", t, v * rnd(0.85, 1.05));
+    n.hat.triggerAttackRelease("32n", t, v * 0.6);
+  };
+  const hitTom = (time, pitch, v) => {
+    const t = time + J(3);
+    n.tom.triggerAttackRelease(
+      Tone.Frequency(pitch).toFrequency() * rnd(0.99, 1.01), "8n", t, v * rnd(0.9, 1.05));
+    n.buzz.triggerAttackRelease("32n", t + 0.003, 0.2);
+  };
+
+  n.drumSeq = new Tone.Sequence(safe((time, step) => {
+    if (step === 0) ms.barCount++;
+    const bar = ms.barCount;
+    const heavy = ms.heavy;
+    const bigFill = bar % 4 === 0 && step >= 8;
+    const miniFill = !bigFill && bar % 2 === 0 && step >= 12;
+
+    if (bigFill) {
+      // タム回し: スネア→ハイ→ミッド→ロー、手数多め(裏に32分)
+      const fillMap = ["snare", "snare", "tomH", "tomH", "tomM", "tomM", "tomL", "tomL"];
+      const inst = fillMap[step - 8];
+      const tomPitch = { tomH: "A2", tomM: "E2", tomL: "B1" };
+      if (inst === "snare") hitSnare(time, 0.85, false);
+      else hitTom(time, tomPitch[inst], 0.9);
+      if (Math.random() < 0.55) {
+        const half = Tone.Time("32n").toSeconds();
+        if (inst === "snare") hitSnare(time + half, 0.5, true);
+        else hitTom(time + half, tomPitch[inst], 0.55);
+      }
+      return;
+    }
+    if (miniFill && Math.random() < 0.7) {
+      // 小フィル: スネア16分クレッシェンド
+      hitSnare(time, 0.45 + (step - 12) * 0.15, step % 2 === 1);
+      return;
+    }
+
+    // 通常グルーヴ
+    if (step === 0 && bar % 4 === 1 && bar > 1) {
+      n.crash.triggerAttackRelease("2n", time + J(2), 0.7); // フィル明けのクラッシュ
+    }
+    const kicks = heavy ? [0, 3, 6, 8, 11] : [0, 6, 10];
+    if (kicks.includes(step)) hitKick(time, 1);
+    if ([4, 12].includes(step)) {
+      hitSnare(time, 1, false);
+    } else if (step % 2 === 1 && Math.random() < (heavy ? 0.32 : 0.18)) {
+      hitSnare(time, 0.25, true); // ゴーストノート
+    }
+    if (heavy || step % 2 === 0) {
+      const open = step === 14 && !heavy && Math.random() < 0.35; // 小節尻のオープン
+      hitHat(time, step % 4 === 0 ? 0.8 : 0.45, open);
+    }
+  }), Array.from({ length: 16 }, (_, i) => i), "16n");
+
+  n.organLoop = new Tone.Loop(safe((time) => {
+    const r = ms.bassTonic + 24;
+    const chord = [r, r + 5, r + 7, r + 12].map((m) => Tone.Frequency(m, "midi"));
+    const spb = Tone.Time("4n").toSeconds();
+    if (ms.heavy) {
+      // 歪んだリズミック・スタブ
+      [0, 1.5, 2, 3.5].forEach((b, i) => {
+        n.organ.triggerAttackRelease(chord, "16n", time + b * spb, i === 0 ? 0.6 : 0.45);
+      });
+    } else {
+      n.organ.triggerAttackRelease(chord, "2n", time, 0.5);
+      if (Math.random() < 0.4)
+        n.organ.triggerAttackRelease(chord, "8n", time + Tone.Time("2n.").toSeconds(), 0.35);
+    }
+  }), "1m");
+
+  // ウォッチドッグ: チェーンが途絶えたら2小節ごとの検査で自動復旧
+  n.watchdog = new Tone.Loop(safe((time) => {
+    const now = Tone.Transport.ticks;
+    if (now > lastChainTick + Tone.Transport.PPQ) {
+      console.warn("phrase chain revived by watchdog");
+      // 鳴きっぱなしのノートを強制リリースしてから蘇生
+      try {
+        n.lead.triggerRelease(time); n.lead2.triggerRelease(time);
+        n.hLead.triggerRelease(time); n.hLead2.triggerRelease(time);
+      } catch (e) {}
+      const revive = now + Tone.Transport.PPQ;
+      lastChainTick = revive;
+      schedulePhrase(revive);
+    }
+  }), "2m");
+
+  n.bassSeq.start(0);
+  n.drumSeq.start(0);
+  n.organLoop.start(0);
+  n.watchdog.start(0);
+}
+
+// ---------- リード再生 ----------
+function playVoice(synth, freq, ev, time, durSec) {
+  try {
+    // 前ノートのベンド/フォールの残骸オートメーションを掃除してから発音
+    synth.frequency.cancelScheduledValues(time);
+    if (ev.scoop) {
+      synth.portamento = 0;
+      const f0 = freq * Math.pow(2, -ev.scoop / 12);
+      synth.triggerAttackRelease(f0, durSec, time, ev.vel);
+      synth.frequency.exponentialRampTo(freq, Math.min(0.5, durSec * 0.3), time + 0.02);
+    } else {
+      synth.portamento = ev.porta;
+      synth.triggerAttackRelease(freq, durSec, time, ev.vel);
+    }
+    if (ev.bend && durSec > 0.8) {
+      const peak = freq * Math.pow(2, ev.bend.semi / 12);
+      synth.frequency.exponentialRampTo(peak, durSec * 0.28, time + durSec * 0.35);
+      if (ev.bend.shape === "cry") {
+        synth.frequency.exponentialRampTo(freq, durSec * 0.22, time + durSec * 0.72);
+      }
+    }
+    if (ev.fall && durSec > 0.6) {
+      synth.frequency.cancelScheduledValues(time + durSec - 0.28);
+      synth.frequency.exponentialRampTo(freq * 0.55, 0.26, time + durSec - 0.28);
+    }
+  } catch (err) {
+    // 発音処理が途中で失敗しても音を残さない
+    console.error("playVoice error:", err);
+    try { synth.triggerRelease(time); } catch (e) {}
+  }
+}
+
+function playEvent(ev, time) {
+  const n = nodes;
+  // Hammondセクション: オルガンはベンドもポルタメントもできない
+  if (ms.hammond) {
+    ev = Object.assign({}, ev, {
+      porta: Math.min(ev.porta || 0, 0.004), scoop: 0, bend: null, fall: false,
+    });
+  }
+  const secPerBeat = 60 / Tone.Transport.bpm.value;
+  const durSec = Math.max(0.05, ev.durBeats * secPerBeat * 0.92);
+  const steps = MODES[ms.mode].steps;
+  const clampM = (m) => Math.min(96, Math.max(53, m));
+  const semi = ev.semi || 0; // クロマチック装飾(ブルース・クラッシュ等)
+  const midi1 = clampM(degToMidi(ev.deg, ms.leadTonic, steps) + semi);
+  const voicing = VOICINGS[ms.voicing] || VOICINGS.unison;
+  let midi2;
+  if (voicing.off === 0) {
+    // サブオシレータ・パッチではユニゾン時に-1オクターブ重ね
+    midi2 = ms.subVoice ? Math.max(41, midi1 - 12) : midi1;
+  } else {
+    midi2 = clampM(degToMidi(ev.deg + voicing.off, ms.leadTonic, steps) + semi);
+  }
+
+  // ビブラート・オートメーション(2声共通=ホイール的挙動)
+  const d = n.vib.depth;
+  d.cancelScheduledValues(time);
+  if (ms.hammond) {
+    // ピッチ揺れは浅く(振幅変調はトレモロ側が担当)
+    d.setValueAtTime(0.08, time);
+  } else if (ev.bend && durSec > 0.8) {
+    // ベンド中は浅く抑え、ピッチ到達後に深いビブラートをかける
+    const arrive = time + durSec * 0.63; // ベンド完了点
+    d.setValueAtTime(0.03, time);
+    d.setValueAtTime(0.03, arrive - 0.01);
+    d.linearRampToValueAtTime(0.55, arrive + 0.25);
+    if (ev.bend.shape === "cry") {
+      d.linearRampToValueAtTime(0.3, time + durSec * 0.94); // 戻りで少し浅く
+    }
+  } else if (ev.scoop && durSec > 0.8) {
+    // スクープイン到達後に深いビブラート
+    const arrive = time + 0.02 + Math.min(0.5, durSec * 0.3);
+    d.setValueAtTime(0.03, time);
+    d.setValueAtTime(0.03, arrive);
+    d.linearRampToValueAtTime(0.5, arrive + 0.35);
+  } else if (ev.vib === "delayed") {
+    d.setValueAtTime(0.02, time);
+    d.linearRampToValueAtTime(0.32, time + Math.min(0.9, durSec * 0.45));
+  } else if (ev.vib === "heavy") {
+    d.setValueAtTime(0.05, time);
+    d.linearRampToValueAtTime(0.5, time + 0.45);
+  } else {
+    d.setValueAtTime(0.06, time);
+  }
+
+  const s1 = ms.hammond ? n.hLead : n.lead;
+  const s2 = ms.hammond ? n.hLead2 : n.lead2;
+  playVoice(s1, Tone.Frequency(midi1, "midi").toFrequency(), ev, time, durSec);
+  playVoice(s2, Tone.Frequency(midi2, "midi").toFrequency(), ev, time, durSec);
+
+  if (ms.hammond) {
+    // キークリック(全打鍵)
+    n.keyClick.triggerAttackRelease("64n", time, Math.min(1, ev.vel * 0.9));
+    // ハーモニック・パーカッション(3rd): 実機同様、レガート中は再トリガーしない
+    const gap = time - (ms.lastLeadEnd || 0);
+    if (gap > 0.15 || Math.random() < 0.2) {
+      n.hPerc.triggerAttackRelease(
+        Tone.Frequency(midi1, "midi").toFrequency() * 3, 0.2, time,
+        gap > 0.15 ? 0.75 : 0.3);
+    }
+  }
+  ms.lastLeadEnd = time + durSec;
+
+  // MIDIレコーダと鍵盤表示
+  if (midiRec.events.length < 20000) {
+    const t = time - midiRec.startCtx;
+    const v = Math.max(1, Math.min(127, Math.round(ev.vel * 127)));
+    midiRec.events.push({ t, d: durSec, m: midi1, v, voice: 0 });
+    midiRec.events.push({ t, d: durSec, m: midi2, v, voice: 1 });
+  }
+  activeNotes.push({ m: midi1, t0: time, t1: time + durSec, v: 0 });
+  if (midi2 !== midi1) activeNotes.push({ m: midi2, t0: time, t1: time + durSec, v: 1 });
+  if (activeNotes.length > 240) activeNotes.splice(0, activeNotes.length - 240);
+}
+
+// ---------- フレーズスケジューラ ----------
+// フレーズチェーンの生存追跡(ウォッチドッグ用)
+let lastChainTick = 0;
+
+function schedulePhrase(startTick) {
+  try {
+    schedulePhraseInner(startTick);
+  } catch (err) {
+    // 例外でチェーンを殺さない: 1小節後に再試行
+    console.error("schedulePhrase error:", err);
+    const retry = Tone.Transport.ticks + 4 * Tone.Transport.PPQ;
+    lastChainTick = retry;
+    Tone.Transport.scheduleOnce(() => schedulePhrase(retry), retry + "i");
+  }
+}
+
+function schedulePhraseInner(startTick) {
+  const PPQ = Tone.Transport.PPQ;
+
+  advanceRage();
+  const rage = ms.rage;
+  const stageNow = ms.stage;
+  const berserkNow = ms.berserk;
+
+  // パッチ・セクション交代(2〜4フレーズごとに音色を大きく組み替える)
+  ms.patchTimer--;
+  if (ms.stage === "COOLDOWN") {
+    // ブレイクダウン: 静かなパッチへ強制リセット
+    ms.patchTimer = ri(2, 3);
+    const li = pick([0, 3]);
+    ms.leadPatch = li;
+    drawAt(startTick, () => {
+      applyLeadPatch(li);
+      applyBassPatch(3);
+      ms.heavy = false;
+      applyOrganMode(false);
+      newBassSection();
+      viz.patch = LEAD_PATCHES[li].name; viz.heavy = false;
+      $("patchVal").textContent = LEAD_PATCHES[li].name;
+    });
+  } else if (ms.patchTimer <= 0 && ms.lastType !== null) {
+    ms.patchTimer = ri(2, 4);
+    // ときどきMoogからHammondへ持ち替える(静かな場面はクリーン、荒れた場面はO.D.)
+    const useHammond = !LEAD_PATCHES[ms.leadPatch].hammond &&
+      Math.random() < (ms.berserk ? 0.15 : 0.22);
+    const li = useHammond
+      ? (rage > 0.6 ? pick([6, 6, 5]) : pick([5, 5, 6]))
+      : pickLeadPatchIdx();
+    ms.leadPatch = li;
+    const bi = rage > 0.5 ? pick([1, 2, 3, 3]) : pick([0, 2, 3, 3]);
+    const heavy = Math.random() < Math.min(1, 0.2 + rage * 0.65);
+    drawAt(startTick, () => {
+      applyLeadPatch(li);
+      applyBassPatch(bi);
+      ms.heavy = heavy;
+      applyOrganMode(heavy);
+      newBassSection();
+      viz.patch = LEAD_PATCHES[li].name; viz.heavy = heavy;
+      $("patchVal").textContent = LEAD_PATCHES[li].name + (heavy ? " ▲" : "");
+    });
+  }
+
+  // 凶暴度に応じてフィルターの明るさを漸増(オーディオ側)
+  Tone.Transport.scheduleOnce(safe((time) => {
+    nodes.fRage.rampTo(rage * 450, 1.5, time);
+  }), startTick + "i");
+  // ドライブとテンポは描画側で段階更新
+  // (bpmのTickSignalへのランプ重ね掛けはTransportのティック変換を壊すことがあるため直接代入)
+  drawAt(startTick, () => {
+    const p = LEAD_PATCHES[ms.leadPatch];
+    const boost = p.hammond ? 0.06 : 0.22; // Hammondはクリーンを保つ
+    const target = Math.min(0.85, p.drive + rage * boost);
+    if (Math.abs(nodes.dist.distortion - target) > 0.02) nodes.dist.distortion = target;
+    const bpmTarget = ms.baseBpm + rage * 12;
+    if (Math.abs(Tone.Transport.bpm.value - bpmTarget) > 0.5) {
+      Tone.Transport.bpm.value = bpmTarget;
+    }
+  });
+
+  ms.phraseCount++;
+  if (ms.phraseCount % ri(4, 6) === 0) {
+    const k = pick(KEY_POOL);
+    const m = pick(MODE_POOL);
+    ms.tonicPc = k.pc; ms.mode = m;
+    ms.leadTonic = 60 + k.pc + (k.pc > 6 ? -12 : 0) + 2;
+    ms.bassTonic = ms.leadTonic - 24;
+    drawAt(startTick, () => {
+      newBassSection(); // 旋法が変わったら3度の質も変わるので作り直す
+      viz.key = k.label + " " + MODES[m].name;
+      $("keyVal").textContent = viz.key;
+    });
+  }
+
+  const eff = Math.min(1, intensity * 0.45 + rage * 0.75);
+  const type = stageNow === "COOLDOWN" ? "susStatement"
+    : pickPhraseType(eff, ms.lastType, berserkNow, LEAD_PATCHES[ms.leadPatch].hammond);
+  ms.lastType = type;
+  // Hammond中はフレーズ境界でレスリーの回転数をときどき切り替える
+  if (LEAD_PATCHES[ms.leadPatch].hammond && Math.random() < 0.3) {
+    const fast = !ms.leslieFast;
+    drawAt(startTick, () => { if (ms.hammond) setLeslie(fast); });
+  }
+  if (type !== "breath") {
+    ms.voicing = pickVoicing(type);
+    drawAt(startTick, () => {
+      $("voiceVal").textContent = VOICINGS[ms.voicing].label;
+    });
+  }
+  const phrase = GENERATORS[type]();
+  const octShift = eff > 0.7 && Math.random() < 0.2 + rage * 0.25 ? 7 : 0;
+
+  // 走句系はフレーズ全体でフィルターを開いていくスイープ
+  if (["machineGun", "fastRun", "cellRun", "trill"].includes(type) && Math.random() < 0.6) {
+    const lenBeats = phrase.lengthBeats;
+    Tone.Transport.scheduleOnce(safe((time) => {
+      const dur = lenBeats * 60 / Tone.Transport.bpm.value;
+      nodes.fSweep.cancelScheduledValues(time);
+      nodes.fSweep.setValueAtTime(-110, time);
+      nodes.fSweep.linearRampToValueAtTime(1300, time + dur * 0.85);
+      nodes.fSweep.linearRampToValueAtTime(0, time + dur);
+    }), startTick + "i");
+  }
+
+  phrase.events.forEach((ev) => {
+    const tick = startTick + Math.round(ev.beat * PPQ);
+    Tone.Transport.scheduleOnce(safe((time) => {
+      playEvent(Object.assign({}, ev, { deg: ev.deg + octShift }), time);
+    }), tick + "i");
+  });
+
+  drawAt(startTick, () => {
+    $("phraseVal").textContent = PHRASE_LABELS[type];
+    viz.stage = stageNow; viz.rage = rage;
+    const bars = Math.min(8, Math.round((rage / 1.3) * 8));
+    $("rageVal").textContent = "▮".repeat(bars) + "▯".repeat(8 - bars) + " " + stageNow;
+  });
+
+  const rawLen = phrase.lengthBeats;
+  const safeLen = Number.isFinite(rawLen) && rawLen > 0 ? rawLen : 4;
+  const endTick = startTick + Math.round(safeLen * PPQ);
+  lastChainTick = endTick;
+  Tone.Transport.scheduleOnce(() => schedulePhrase(endTick),
+    Math.max(startTick + 1, endTick - PPQ / 2) + "i");
+}
+
+// ---------- スコープ描画(IIIcパネル+波形オーバーレイ+鍵盤+テレメトリ) ----------
+const KB_LO = 36, KB_HI = 96, KB_Y = 208, KB_H = 76;
+const isBlack = (m) => [1, 3, 6, 8, 10].includes(m % 12);
+const keyX = {};
+let totalWhites = 0;
+for (let m = KB_LO; m <= KB_HI; m++) { if (!isBlack(m)) keyX[m] = totalWhites++; }
+
+function drawKnobBody(g, k) {
+  // スカート目盛
+  g.strokeStyle = "#4a4436"; g.lineWidth = 1;
+  for (let i = 0; i <= 10; i++) {
+    const a = (-225 + i * 27) * Math.PI / 180;
+    g.beginPath();
+    g.moveTo(k.x + Math.cos(a) * (k.r + 3), k.y + Math.sin(a) * (k.r + 3));
+    g.lineTo(k.x + Math.cos(a) * (k.r + 6), k.y + Math.sin(a) * (k.r + 6));
+    g.stroke();
+  }
+  // ボディ
+  g.fillStyle = "#211e18";
+  g.beginPath(); g.arc(k.x, k.y, k.r, 0, 7); g.fill();
+  g.strokeStyle = "#57503f"; g.lineWidth = 1.5;
+  g.beginPath(); g.arc(k.x, k.y, k.r, 0, 7); g.stroke();
+  // ラベル
+  g.fillStyle = "#8f8368"; g.font = "6px 'Jost', 'Futura', sans-serif";
+  g.textAlign = "center";
+  g.fillText(k.label, k.x, k.y + k.r + 13);
+  g.textAlign = "left";
+}
+
+function drawJack(g, j) {
+  g.fillStyle = "#75705f";
+  g.beginPath(); g.arc(j.x, j.y, 5, 0, 7); g.fill();
+  g.fillStyle = "#050403";
+  g.beginPath(); g.arc(j.x, j.y, 2.6, 0, 7); g.fill();
+  if (j.label) {
+    g.fillStyle = "#6e6350"; g.font = "5.5px 'Jost', sans-serif";
+    g.textAlign = "center";
+    g.fillText(j.label, j.x, j.y + 12);
+    g.textAlign = "left";
+  }
+}
+
+let panelCache = null;
+function buildPanelCache() {
+  const c = document.createElement("canvas");
+  c.width = 640; c.height = PANEL_H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#0d0a07"; g.fillRect(0, 0, 640, PANEL_H);
+  const mods = [
+    { x: 6,   y: 6,   w: 240, h: 94, title: "921 VOLTAGE CONTROLLED OSCILLATORS" },
+    { x: 250, y: 6,   w: 156, h: 94, title: "911 ENVELOPE GENERATOR" },
+    { x: 410, y: 6,   w: 110, h: 94, title: "921A LOW FREQ OSC" },
+    { x: 524, y: 6,   w: 110, h: 94, title: "907 FIXED FILTER BANK" },
+    { x: 6,   y: 104, w: 240, h: 90, title: "904-A LOW PASS FILTER" },
+    { x: 250, y: 104, w: 156, h: 90, title: "902 VOLTAGE CONTROLLED AMP" },
+    { x: 410, y: 104, w: 224, h: 90, title: "TRUNK LINES · OUTPUT" },
+  ];
+  for (const m of mods) {
+    g.fillStyle = "#15120d"; g.fillRect(m.x, m.y, m.w, m.h);
+    g.strokeStyle = "#2e2a22"; g.lineWidth = 1;
+    g.strokeRect(m.x + 0.5, m.y + 0.5, m.w - 1, m.h - 1);
+    g.fillStyle = "#3f3a2e";
+    [[m.x + 5, m.y + 5], [m.x + m.w - 5, m.y + 5],
+     [m.x + 5, m.y + m.h - 5], [m.x + m.w - 5, m.y + m.h - 5]].forEach(([sx, sy]) => {
+      g.beginPath(); g.arc(sx, sy, 1.8, 0, 7); g.fill();
+    });
+    g.fillStyle = "#b8ad92"; g.font = "7px 'Jost', 'Futura', sans-serif";
+    g.textAlign = "center";
+    g.fillText(m.title, m.x + m.w / 2, m.y + 13);
+    g.textAlign = "left";
+  }
+  // OSC区画ラベルとSUBランプ台座
+  g.fillStyle = "#8f8368"; g.font = "6.5px 'Jost', sans-serif";
+  g.fillText("OSC 1", 30, 30);
+  g.fillText("OSC 2", 142, 30);
+  g.textAlign = "center";
+  g.fillText("SUB", 204, 76);
+  g.textAlign = "left";
+  // 907 飾りノブ(固定)
+  [0.35, 0.6, 0.45, 0.7, 0.55, 0.3, 0.65, 0.4].forEach((v, i) => {
+    const kx = 546 + (i % 4) * 24, ky = 48 + Math.floor(i / 4) * 30;
+    g.fillStyle = "#211e18";
+    g.beginPath(); g.arc(kx, ky, 7, 0, 7); g.fill();
+    g.strokeStyle = "#57503f"; g.beginPath(); g.arc(kx, ky, 7, 0, 7); g.stroke();
+    const a = (-225 + v * 270) * Math.PI / 180;
+    g.strokeStyle = "#cfc4aa"; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(kx, ky);
+    g.lineTo(kx + Math.cos(a) * 5.5, ky + Math.sin(a) * 5.5); g.stroke();
+  });
+  // パッチ名プレート枠
+  g.fillStyle = "#0a0805"; g.fillRect(424, 126, 200, 24);
+  g.strokeStyle = "#2c2318"; g.strokeRect(424.5, 126.5, 199, 23);
+  // トランクジャック列(飾り、先頭はmainIn)
+  for (let i = 0; i < 5; i++) drawJack(g, { x: 436 + i * 40, y: 176, label: "" });
+  // 可動ノブのボディとジャック
+  for (const k of Object.values(KNOBS)) drawKnobBody(g, k);
+  for (const j of Object.values(JACKS)) drawJack(g, j);
+  return c;
+}
+
+// ---------- Hammond C-3 コンソール描画 ----------
+let hammondCache = null;
+function buildHammondCache() {
+  const c = document.createElement("canvas");
+  c.width = 640; c.height = PANEL_H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#120d08"; g.fillRect(0, 0, 640, PANEL_H);
+  g.strokeStyle = "#4a2f1b"; g.lineWidth = 3;
+  g.strokeRect(4, 4, 632, PANEL_H - 8); // 木目キャビネットの縁
+  g.fillStyle = "#b8ad92"; g.font = "9px 'Jost', 'Futura', sans-serif";
+  g.textAlign = "center";
+  g.fillText("HAMMOND C-3 · TONE CABINET DRIVE", 320, 18);
+
+  // ドローバー9本: 実際のパーシャル構成から引き出し量を算出
+  const partials = LEAD_PATCHES[5].set.oscillator.partials;
+  const vals = [8, 8,
+    Math.round(partials[0] * 8), Math.round(partials[1] * 8), Math.round(partials[2] * 8),
+    Math.round(partials[3] * 8), Math.round(partials[4] * 8), Math.round(partials[5] * 8),
+    Math.round(partials[7] * 8)];
+  // 16'/5⅓'=茶、協和列=白、不協和列=黒(実機のキャップ色)
+  const capColors = ["#6b4a2c", "#6b4a2c", "#e6dcc4", "#e6dcc4", "#1a1a1a",
+    "#e6dcc4", "#1a1a1a", "#1a1a1a", "#e6dcc4"];
+  const names = ["16'", "5\u2153'", "8'", "4'", "2\u2154'", "2'", "1\u2157'", "1\u2153'", "1'"];
+  for (let i = 0; i < 9; i++) {
+    const x = 42 + i * 28, top = 32, hgt = 116;
+    g.fillStyle = "#0a0805"; g.fillRect(x - 4, top, 8, hgt);
+    g.strokeStyle = "#2c2318"; g.strokeRect(x - 4.5, top - 0.5, 9, hgt + 1);
+    g.fillStyle = "#57503f"; g.font = "5px monospace";
+    for (let n2 = 2; n2 <= 8; n2 += 2) g.fillText(String(n2), x - 10, top + (n2 / 8) * hgt - 2);
+    const capY = top + (vals[i] / 8) * (hgt - 16);
+    g.fillStyle = "#1c1610"; g.fillRect(x - 3, top, 6, Math.max(0, capY - top)); // シャフト
+    g.fillStyle = capColors[i]; g.fillRect(x - 7, capY, 14, 16);
+    g.strokeStyle = "#000"; g.strokeRect(x - 7.5, capY - 0.5, 15, 17);
+    g.fillStyle = "#8f8368"; g.font = "6px 'Jost', sans-serif";
+    g.fillText(names[i], x, 166);
+  }
+  g.fillStyle = "#8f8368"; g.font = "6.5px 'Jost', sans-serif";
+  g.fillText("DRAWBARS", 154, 178);
+
+  // パーカッション・タブ(ロッカースイッチ)
+  g.fillText("PERCUSSION", 378, 36);
+  const tabs = [["PERC", true], ["THIRD", true], ["SOFT", false], ["FAST", true]];
+  tabs.forEach(([lb, on], i) => {
+    const x = 320 + i * 38, y = 44;
+    g.fillStyle = "#0a0805"; g.fillRect(x, y, 30, 40);
+    g.strokeStyle = "#2c2318"; g.strokeRect(x + 0.5, y + 0.5, 29, 39);
+    g.fillStyle = on ? "#ffab40" : "#3a2c1a";
+    g.fillRect(x + 3, on ? y + 3 : y + 21, 24, 16);
+    g.fillStyle = "#8f8368"; g.font = "5.5px 'Jost', sans-serif";
+    g.fillText(lb, x + 15, y + 52);
+  });
+
+  // VIBRATO/CHORUS セレクタ(C-3位置固定)とOVERDRIVEノブ本体
+  drawKnobBody(g, { x: 500, y: 66, r: 14, label: "VIBRATO C-3" });
+  const av = (-225 + 0.92 * 270) * Math.PI / 180;
+  g.strokeStyle = "#e8dcc4"; g.lineWidth = 2; g.lineCap = "round";
+  g.beginPath();
+  g.moveTo(500 + Math.cos(av) * 3, 66 + Math.sin(av) * 3);
+  g.lineTo(500 + Math.cos(av) * 11.5, 66 + Math.sin(av) * 11.5);
+  g.stroke();
+  drawKnobBody(g, { x: 568, y: 66, r: 15, label: "OVERDRIVE" });
+
+  // レスリー筐体(ローターとラベルは動的描画)
+  g.strokeStyle = "#57503f"; g.lineWidth = 1.5;
+  g.beginPath(); g.arc(534, 148, 22, 0, 7); g.stroke();
+  g.textAlign = "left";
+  return c;
+}
+
+let leslieAngle = 0, leslieVis = 1.8, leslieLastT = 0;
+function drawHammondDynamics(ctx) {
+  // OVERDRIVEポインタ: 実際の歪み量をライブ反映
+  const v = Math.max(0, Math.min(1, panel.now.drive));
+  const a = (-225 + v * 270) * Math.PI / 180;
+  ctx.strokeStyle = "#e8dcc4"; ctx.lineWidth = 2; ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(568 + Math.cos(a) * 3, 66 + Math.sin(a) * 3);
+  ctx.lineTo(568 + Math.cos(a) * 12.3, 66 + Math.sin(a) * 12.3);
+  ctx.stroke();
+  // レスリー・ローター: 現在の回転数に追従(切替時はランプ)
+  const nowMs = performance.now();
+  const dt = leslieLastT ? Math.min(0.1, (nowMs - leslieLastT) / 1000) : 0.016;
+  leslieLastT = nowMs;
+  const targetVis = ms.leslieFast ? 1.8 : 0.3; // 視認用の回転速度
+  leslieVis += (targetVis - leslieVis) * Math.min(1, dt * 1.2);
+  leslieAngle += leslieVis * 2 * Math.PI * dt;
+  ctx.fillStyle = "#ffab40";
+  ctx.shadowColor = "#ff9d2e"; ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.arc(534 + Math.cos(leslieAngle) * 15, 148 + Math.sin(leslieAngle) * 15, 4, 0, 7);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#8f8368";
+  ctx.beginPath(); ctx.arc(534, 148, 3, 0, 7); ctx.fill();
+  ctx.font = "6px 'Jost', sans-serif"; ctx.textAlign = "center";
+  ctx.fillText("LESLIE " + (ms.leslieFast ? "FAST" : "SLOW"), 534, 184);
+  ctx.textAlign = "left";
+}
+
+function drawCable(g, aId, bId, color) {
+  const a = JACKS[aId], b = JACKS[bId];
+  const mx = (a.x + b.x) / 2;
+  const my = Math.max(a.y, b.y) + 16 + Math.abs(a.x - b.x) * 0.07;
+  g.strokeStyle = color; g.lineWidth = 3.2; g.lineCap = "round";
+  g.globalAlpha = 0.88;
+  g.beginPath(); g.moveTo(a.x, a.y);
+  g.quadraticCurveTo(mx, Math.min(my, PANEL_H - 4), b.x, b.y);
+  g.stroke();
+  g.globalAlpha = 1;
+  // プラグ
+  for (const p of [a, b]) {
+    g.fillStyle = color;
+    g.beginPath(); g.arc(p.x, p.y, 4.2, 0, 7); g.fill();
+    g.fillStyle = "#0a0a0a";
+    g.beginPath(); g.arc(p.x, p.y, 1.8, 0, 7); g.fill();
+  }
+}
+
+function drawScope() {
+  const canvas = $("scope");
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width, h = canvas.height;
+  if (!panelCache) panelCache = buildPanelCache();
+  if (!hammondCache) hammondCache = buildHammondCache();
+  const hammondView = ms.hammond;
+
+  // --- パネル(IIIc / Hammond C-3 切替) ---
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(hammondView ? hammondCache : panelCache, 0, 0);
+
+  // ノブのなめらか追従
+  for (const key of Object.keys(panel.targets)) {
+    panel.now[key] += (panel.targets[key] - panel.now[key]) * 0.12;
+  }
+  // ドライブノブは実際の歪み量をライブ反映(FURYで這い上がる)
+  if (nodes.dist) panel.targets.drive = Math.min(1, nodes.dist.distortion / 0.85);
+
+  if (hammondView) {
+    drawHammondDynamics(ctx);
+  } else {
+  // ポインタ描画
+  ctx.lineWidth = 2; ctx.strokeStyle = "#e8dcc4"; ctx.lineCap = "round";
+  for (const [key, k] of Object.entries(KNOBS)) {
+    const v = Math.max(0, Math.min(1, panel.now[key]));
+    const a = (-225 + v * 270) * Math.PI / 180;
+    ctx.beginPath();
+    ctx.moveTo(k.x + Math.cos(a) * k.r * 0.2, k.y + Math.sin(a) * k.r * 0.2);
+    ctx.lineTo(k.x + Math.cos(a) * k.r * 0.82, k.y + Math.sin(a) * k.r * 0.82);
+    ctx.stroke();
+  }
+  // OSC波形表示とSUBランプ
+  ctx.fillStyle = "#ffb14d"; ctx.font = "8px 'IBM Plex Mono', monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(panel.oscLabel, 126, 96);
+  ctx.textAlign = "left";
+  ctx.fillStyle = panel.sub ? "#ffab40" : "#3a2c1a";
+  if (panel.sub) { ctx.shadowColor = "#ff9d2e"; ctx.shadowBlur = 8; }
+  ctx.beginPath(); ctx.arc(204, 62, 4.5, 0, 7); ctx.fill();
+  ctx.shadowBlur = 0;
+  // パッチ名プレート
+  ctx.fillStyle = "#ffb14d"; ctx.font = "11px 'IBM Plex Mono', monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(viz.patch + (viz.heavy ? " \u25B2" : ""), 524, 142);
+  ctx.textAlign = "left";
+  // パッチケーブル
+  panel.cables.forEach((cb, i) => {
+    drawCable(ctx, cb[0], cb[1], CABLE_COLORS[i % CABLE_COLORS.length]);
+  });
+  }
+
+  // --- 波形オーバーレイ(パネル前面に薄く) ---
+  if (nodes.analyser) {
+    const vals = nodes.analyser.getValue();
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = 0.34;
+    ctx.strokeStyle = "#ffb14d";
+    ctx.shadowColor = "#ff9d2e";
+    ctx.shadowBlur = 6;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < vals.length; i++) {
+      const x = (i / vals.length) * w;
+      const y = PANEL_H / 2 + vals[i] * PANEL_H * 0.8;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- 鍵盤ゾーン ---
+  ctx.fillStyle = "#0a0805";
+  ctx.fillRect(0, PANEL_H, w, h - PANEL_H);
+  const now = Tone.now();
+  for (let i = activeNotes.length - 1; i >= 0; i--) {
+    if (now > activeNotes[i].t1 + 0.3) activeNotes.splice(i, 1);
+  }
+  const glow = {};
+  for (const nt of activeNotes) {
+    if (now < nt.t0 - 0.02) continue;
+    const a = now <= nt.t1 ? 1 : Math.max(0, 1 - (now - nt.t1) / 0.3);
+    if (!glow[nt.m] || a > glow[nt.m].a) glow[nt.m] = { a, v: nt.v || 0 };
+  }
+  // 第1声=アンバー / 第2声(ハモリ・サブ)=蛍光グリーン
+  const V_FILL  = [[255, 171, 64], [134, 217, 110]];
+  const V_GLOW  = ["#ff9d2e", "#6ee84a"];
+  const wKeyW = w / totalWhites;
+  for (let m = KB_LO; m <= KB_HI; m++) {
+    if (isBlack(m)) continue;
+    const x = keyX[m] * wKeyW;
+    const g = glow[m];
+    ctx.fillStyle = g
+      ? "rgba(" + V_FILL[g.v].join(",") + "," + (0.35 + g.a * 0.65) + ")"
+      : "#cfc4aa";
+    ctx.fillRect(x + 0.5, KB_Y, wKeyW - 1, KB_H);
+    if (g) {
+      ctx.shadowColor = V_GLOW[g.v]; ctx.shadowBlur = 12;
+      ctx.fillRect(x + 0.5, KB_Y, wKeyW - 1, KB_H);
+      ctx.shadowBlur = 0;
+    }
+  }
+  for (let m = KB_LO; m <= KB_HI; m++) {
+    if (!isBlack(m)) continue;
+    const x = keyX[m - 1] * wKeyW + wKeyW * 0.62;
+    const bw = wKeyW * 0.72, bh = KB_H * 0.6;
+    const g = glow[m];
+    ctx.fillStyle = g
+      ? "rgba(" + V_FILL[g.v].join(",") + "," + (0.5 + g.a * 0.5) + ")"
+      : "#17120d";
+    ctx.fillRect(x, KB_Y, bw, bh);
+    if (g) {
+      ctx.shadowColor = V_GLOW[g.v]; ctx.shadowBlur = 10;
+      ctx.fillRect(x, KB_Y, bw, bh);
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  // --- ベンドカーソル: 実周波数を読んで連続ピッチ位置に描く ---
+  // ポルタメント/スクープ/泣きベンド/フォールが鍵盤上を滑って見える
+  const keyCenterX = (m) => isBlack(m)
+    ? keyX[m - 1] * wKeyW + wKeyW * 0.62 + wKeyW * 0.36
+    : keyX[m] * wKeyW + wKeyW * 0.5;
+  const voiceSynths = ms.hammond
+    ? [nodes.hLead, nodes.hLead2] : [nodes.lead, nodes.lead2];
+  for (let v = 1; v >= 0; v--) {
+    const synth = voiceSynths[v];
+    if (!synth) continue;
+    const sounding = activeNotes.some((nt) =>
+      (nt.v || 0) === v && now >= nt.t0 && now <= nt.t1 + 0.05);
+    if (!sounding) continue;
+    const f = synth.frequency.value;
+    if (!(f > 0) || !Number.isFinite(f)) continue;
+    let mf = 69 + 12 * Math.log2(f / 440);
+    if (!Number.isFinite(mf)) continue;
+    mf = Math.max(KB_LO, Math.min(KB_HI, mf));
+    const lo = Math.floor(mf), hi = Math.min(KB_HI, lo + 1);
+    const frac = mf - lo;
+    const cx = keyCenterX(lo) + (keyCenterX(hi) - keyCenterX(lo)) * frac;
+    ctx.fillStyle = V_GLOW[v];
+    ctx.shadowColor = V_GLOW[v]; ctx.shadowBlur = 10;
+    ctx.beginPath(); ctx.arc(cx, KB_Y - 4, 4, 0, 7); ctx.fill();
+    ctx.fillRect(cx - 1, KB_Y, 2, 12);
+    ctx.shadowBlur = 0;
+  }
+
+  // --- テレメトリゾーン ---
+  ctx.font = "11px 'IBM Plex Mono', 'Courier New', monospace";
+  ctx.fillStyle = "#e6dcc4";
+  ctx.fillText("KEY " + viz.key, 10, 310);
+  const bars = Math.min(8, Math.round((viz.rage / 1.3) * 8));
+  ctx.fillStyle = "#ffb14d";
+  ctx.fillText(
+    "FURY " + "\u25AE".repeat(bars) + "\u25AF".repeat(8 - bars) + " " + viz.stage +
+    "    " + Math.round(Tone.Transport.bpm.value) + " BPM",
+    10, 328
+  );
+
+  rafId = requestAnimationFrame(drawScope);
+}
+
+// ---------- 開始/停止 ----------
+// UIスレッド側の番人: クロック停止と音声グラフの無音/NaN汚染を監視
+let sentinelTimer = null, lastSeenTicks = -1, stallCount = 0, silentCount = 0, lastAutoRestart = 0;
+
+// NaN汚染はノード内部に残留するため、破棄→再構築で完全復旧する
+function hardReset() {
+  try { stop(); } catch (e) {}
+  Object.keys(nodes).forEach((k) => {
+    const v = nodes[k];
+    if (v && typeof v.dispose === "function") { try { v.dispose(); } catch (e) {} }
+    delete nodes[k];
+  });
+  built = false;
+  start();
+}
+
+function startSentinel() {
+  clearInterval(sentinelTimer);
+  lastSeenTicks = -1; stallCount = 0; silentCount = 0;
+  sentinelTimer = setInterval(() => {
+    if (!running) return;
+    // クロック停止検知
+    const t = Tone.Transport.ticks;
+    if (t === lastSeenTicks) {
+      stallCount++;
+      if (stallCount >= 2 && Date.now() - lastAutoRestart > 30000) {
+        lastAutoRestart = Date.now();
+        reportErr(new Error("transport clock stalled — auto restarting"));
+        stop();
+        start();
+        return;
+      }
+    } else {
+      stallCount = 0;
+    }
+    lastSeenTicks = t;
+    // 無音/NaN検知(ドラムが常時鳴っているので6秒無音=グラフ異常)
+    if (nodes.analyser) {
+      const vals = nodes.analyser.getValue();
+      let peak = 0, bad = false;
+      for (let i = 0; i < vals.length; i += 8) {
+        if (!Number.isFinite(vals[i])) { bad = true; break; }
+        const a = Math.abs(vals[i]);
+        if (a > peak) peak = a;
+      }
+      if (bad || peak < 1e-4) {
+        silentCount++;
+        if ((bad || silentCount >= 2) && Date.now() - lastAutoRestart > 30000) {
+          lastAutoRestart = Date.now();
+          reportErr(new Error(bad ? "audio graph NaN — hard reset" : "audio graph silent — hard reset"));
+          hardReset();
+        }
+      } else {
+        silentCount = 0;
+      }
+    }
+  }, 3000);
+}
+
+async function start() {
+  const btn = $("startBtn");
+  btn.disabled = true;
+  btn.textContent = "PATCHING…";
+  try {
+    if (!built) await buildAudio();
+    ms.phraseCount = 0; ms.lastType = null; ms.barCount = 0;
+    ms.tonicPc = 2; ms.mode = "dorian"; ms.leadTonic = 62; ms.bassTonic = 38;
+    ms.voicing = "unison";
+    ms.leadPatch = 0; ms.patchTimer = ri(2, 3); ms.heavy = false;
+    ms.rage = RAGE_START; ms.rageStep = 0; ms.stage = "BOIL"; ms.berserk = false;
+    ms.baseBpm = +$("tempoSlider").value;
+    applyLeadPatch(0);
+    applyBassPatch(3);
+    applyOrganMode(false);
+    bassBank.length = 0;
+    newBassSection();
+    viz.patch = LEAD_PATCHES[0].name; viz.heavy = false;
+    viz.key = "D DORIAN"; viz.stage = "BOIL"; viz.rage = RAGE_START;
+    $("keyVal").textContent = "D DORIAN";
+    $("patchVal").textContent = LEAD_PATCHES[0].name;
+    $("rageVal").textContent = "▮▮▮▯▯▯▯▯ BOIL";
+
+    Tone.Transport.bpm.value = +$("tempoSlider").value;
+    buildBacking();
+    lastChainTick = 4 * Tone.Transport.PPQ;
+    schedulePhrase(4 * Tone.Transport.PPQ);
+    const t0 = Tone.now() + 0.15;
+    midiRec.events = [];
+    midiRec.startCtx = t0;
+    activeNotes.length = 0;
+    Tone.Transport.start(t0);
+    running = true;
+    startSentinel();
+    // 録画待機中なら演奏開始と同時に録画開始
+    if (recArmed) {
+      recArmed = false;
+      beginRecording();
+    }
+    $("cab").classList.add("running");
+    $("lamp").classList.add("on");
+    btn.textContent = "STOP";
+    btn.classList.add("stop");
+    cancelAnimationFrame(rafId);
+    drawScope();
+  } finally {
+    btn.disabled = false;
+    if (!running) btn.textContent = "START";
+  }
+}
+
+function stop() {
+  const n = nodes;
+  clearInterval(sentinelTimer);
+  if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+  Tone.Transport.stop();
+  Tone.Transport.cancel();
+  ["bassSeq", "drumSeq", "organLoop", "watchdog"].forEach((k) => {
+    if (n[k]) { n[k].stop(); n[k].dispose(); n[k] = null; }
+  });
+  if (n.lead) n.lead.triggerRelease();
+  if (n.lead2) n.lead2.triggerRelease();
+  if (n.hLead) n.hLead.triggerRelease();
+  if (n.hLead2) n.hLead2.triggerRelease();
+  running = false;
+  $("cab").classList.remove("running");
+  $("lamp").classList.remove("on");
+  $("phraseVal").textContent = "STANDBY";
+  const btn = $("startBtn");
+  btn.textContent = "START";
+  btn.classList.remove("stop");
+}
+
+// ---------- MIDI書き出し ----------
+function buildMidiFile(evts) {
+  // 固定テンポ120BPM(PPQ480 → 960 ticks/sec)、実時間ベースで書き出す
+  const TPS = 960;
+  const tracks = [[], []];
+  for (const e of evts) {
+    if (e.t < 0 || !Number.isFinite(e.t)) continue;
+    const on = Math.round(e.t * TPS);
+    const off = Math.max(on + 1, Math.round((e.t + e.d) * TPS));
+    const ch = e.voice;
+    tracks[ch].push({ tick: on, order: 1, bytes: [0x90 | ch, e.m, e.v] });
+    tracks[ch].push({ tick: off, order: 0, bytes: [0x80 | ch, e.m, 64] });
+  }
+  const vlq = (n) => {
+    const b = [n & 127]; n = Math.floor(n / 128);
+    while (n > 0) { b.unshift((n & 127) | 128); n = Math.floor(n / 128); }
+    return b;
+  };
+  const trkBytes = (list) => {
+    list.sort((a, b) => a.tick - b.tick || a.order - b.order);
+    const out = []; let last = 0;
+    for (const e of list) { out.push(...vlq(e.tick - last), ...e.bytes); last = e.tick; }
+    out.push(0, 0xFF, 0x2F, 0x00);
+    return out;
+  };
+  const w16 = (n) => [(n >> 8) & 255, n & 255];
+  const w32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const str = (s) => s.split("").map((c) => c.charCodeAt(0));
+  const mk = (data) => [...str("MTrk"), ...w32(data.length), ...data];
+  const tempoTrk = [0, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0, 0xFF, 0x2F, 0x00];
+  return [
+    ...str("MThd"), ...w32(6), ...w16(1), ...w16(3), ...w16(480),
+    ...mk(tempoTrk), ...mk(trkBytes(tracks[0])), ...mk(trkBytes(tracks[1])),
+  ];
+}
+
+function downloadBlob(blob, filename) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+function exportMidi() {
+  if (!midiRec.events.length) {
+    reportErr(new Error("まだ演奏データがありません。STARTしてから書き出してください"));
+    return;
+  }
+  const bytes = buildMidiFile(midiRec.events);
+  downloadBlob(new Blob([new Uint8Array(bytes)], { type: "audio/midi" }),
+    "emerson-moog-solo.mid");
+}
+
+// ---------- ビデオ録画(音声つき) ----------
+let mediaRecorder = null, recChunks = [], recMime = "", recArmed = false;
+function pickRecMime() {
+  const cands = [
+    "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4",
+    "video/webm;codecs=vp9,opus", "video/webm",
+  ];
+  for (const c of cands) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return "";
+}
+function setRecBtn(state) {
+  const btn = $("recBtn");
+  btn.classList.remove("rec-on", "rec-armed");
+  if (state === "recording") { btn.textContent = "■ STOP REC"; btn.classList.add("rec-on"); }
+  else if (state === "armed") { btn.textContent = "● REC READY"; btn.classList.add("rec-armed"); }
+  else btn.textContent = "● REC VIDEO";
+}
+function beginRecording() {
+  if (!nodes.recDest) return;
+  recMime = pickRecMime();
+  if (!recMime) {
+    reportErr(new Error("このブラウザはMediaRecorderに未対応です"));
+    return;
+  }
+  const stream = $("scope").captureStream(30);
+  nodes.recDest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+  recChunks = [];
+  mediaRecorder = new MediaRecorder(stream, {
+    mimeType: recMime, videoBitsPerSecond: 4000000,
+  });
+  mediaRecorder.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    const ext = recMime.includes("mp4") ? "mp4" : "webm";
+    downloadBlob(new Blob(recChunks, { type: recMime }), "emerson-moog-solo." + ext);
+    setRecBtn("idle");
+    mediaRecorder = null;
+  };
+  mediaRecorder.start(1000);
+  setRecBtn("recording");
+}
+function toggleRec() {
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();          // 録画中 → 停止して保存
+  } else if (recArmed) {
+    recArmed = false;              // 待機中 → 待機解除
+    setRecBtn("idle");
+  } else if (running) {
+    beginRecording();              // 演奏中 → 即録画
+  } else {
+    recArmed = true;               // 停止中 → 録画待機(STARTで同時開始)
+    setRecBtn("armed");
+  }
+}
+
+// ---------- UI 配線 ----------
+$("startBtn").addEventListener("click", () => (running ? stop() : start()));
+$("recBtn").addEventListener("click", toggleRec);
+$("midiBtn").addEventListener("click", exportMidi);
+$("tempoSlider").addEventListener("input", (e) => {
+  const v = +e.target.value;
+  ms.baseBpm = v;
+  $("tempoVal").textContent = v + " BPM";
+  if (running) Tone.Transport.bpm.value = v + ms.rage * 12;
+});
+$("intSlider").addEventListener("input", (e) => { intensity = +e.target.value / 100; });
+$("synthVol").addEventListener("input", (e) => {
+  leadVolDb = +e.target.value;
+  if (nodes.leadBus) nodes.leadBus.gain.value = Tone.dbToGain(leadVolDb);
+});
+$("bassVol").addEventListener("input", (e) => {
+  bassVolDb = +e.target.value;
+  if (nodes.bassBus) nodes.bassBus.gain.value = Tone.dbToGain(bassVolDb);
+});
+$("drumVol").addEventListener("input", (e) => {
+  drumVolDb = +e.target.value;
+  if (nodes.drumBus) nodes.drumBus.gain.value = Tone.dbToGain(drumVolDb);
+});
+drawScope();
+</script>
+</body>
+</html>
