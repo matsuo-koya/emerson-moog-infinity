@@ -6,7 +6,9 @@ Keith Emerson-style infinite Moog/Hammond solo generator with ELP-style trio bac
 
 ## デモ / 実行方法
 
-`index.html`をブラウザで開くだけで動きます。GitHub Pagesを有効にすれば（Settings → Pages → Branch: main）、そのままWebで公開できます。
+**→ https://matsuo-koya.github.io/emerson-moog-infinity/**
+
+ローカルで動かす場合は`index.html`をブラウザで開くだけです。ビルドもサーバーも要りません。
 
 1. **START**を押すと演奏が始まります（ブラウザの自動再生制限のため、必ずクリックが必要です）
 2. スライダーで調整: **TEMPO** / **INTENSITY**（フレーズの過激さ）/ **SYNTH** / **BASS** / **DRUMS**（各音量）
