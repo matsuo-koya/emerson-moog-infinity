@@ -214,6 +214,7 @@
       <button id="midiBtn" class="mini">EXPORT MIDI</button>
       <button id="fullBtn" class="mini">FULL SCREEN</button>
       <button id="perfBtn" class="mini">MODE</button>
+      <button id="fixBtn" class="mini" style="display:none">SOUND RESET</button>
     </div>
     <div id="errLine"></div>
     <div class="footer" id="diag"></div>
@@ -1214,13 +1215,28 @@ async function buildAudio() {
   built = true;
 }
 
+// 軽量モードのリミッターを作り直す（内部状態が壊れて無音になったときの復旧）
+function relimit() {
+  const n = nodes;
+  if (!PERF.lite || !n.comp || !n.limiter) return;
+  try { n.comp.output.disconnect(); } catch (e) {}
+  try { n.limiter.dispose(); } catch (e) {}
+  n.limiter = liteComp({ threshold: -1, ratio: 20, attack: 0.003, release: 0.01 });
+  into(n.limiter, Tone.getContext().destination);
+  n.comp.connect(n.limiter); into(n.comp, n.analyser);
+  if (n.postTap) into(n.limiter, n.postTap);
+  if (n.recDest) into(n.limiter, n.recDest);
+}
+
 // 軽量モードの音声グラフ。リードとベースは Tone.js、ほかは標準ノードで直接組む
 async function buildAudioLite() {
   const n = nodes, c = NC();
   n.limiter = liteComp({ threshold: -1, ratio: 20, attack: 0.003, release: 0.01 });
   into(n.limiter, Tone.getContext().destination);
-  if (c.createMediaStreamDestination) { n.recDest = c.createMediaStreamDestination(); into(n.limiter, n.recDest); }
+  // 録画用の出口は、録画を始めるときに初めて作る（使わない出口を常時ぶら下げない）
   n.comp = liteComp({ threshold: -14, ratio: 3 }).connect(n.limiter);
+  // リミッターの後ろの見張り（ここが無音なら、リミッターを作り直す）
+  n.postTap = c.createAnalyser(); n.postTap.fftSize = 1024; into(n.limiter, n.postTap);
   n.analyser = new Tone.Analyser("waveform", 1024);
   into(n.comp, n.analyser);
   n.reverb = liteReverb({ decay: 5.5, pre: 0.02, wet: 0.42, damp: 3800 }).connect(n.comp);
@@ -2557,6 +2573,9 @@ function setRecBtn(state) {
   else btn.textContent = "● REC VIDEO";
 }
 function beginRecording() {
+  if (!nodes.recDest && PERF.lite && nodes.limiter && NC().createMediaStreamDestination) {
+    nodes.recDest = NC().createMediaStreamDestination(); into(nodes.limiter, nodes.recDest);
+  }
   if (!nodes.recDest) return;
   recMime = pickRecMime();
   if (!recMime) {
@@ -2676,7 +2695,15 @@ if (PERF.lite) {
   // 軽量モードの状態（不具合の報告用）
   $("diag").style.display = "block";
   // PACE: 音声が実時間に追いついている割合（100%未満＝処理落ち）。LAG: 画面側の処理の遅れ
-  let lastWall = performance.now(), lastCt = Tone.getContext().currentTime, lagMax = 0, lagT = performance.now(), paceMin = 100, resets = 0, frozen = 0, revived = 0;
+  let lastWall = performance.now(), lastCt = Tone.getContext().currentTime, lagMax = 0, lagT = performance.now(), paceMin = 100, resets = 0, frozen = 0, revived = 0, deaf = 0, relim = 0;
+  const tapBuf = new Float32Array(1024);
+  const peakOf = (a) => { let p = 0; for (let i = 0; i < a.length; i += 4) { const v = Math.abs(a[i]); if (!(v <= p)) p = v; } return p; };
+  $("fixBtn").style.display = "";
+  $("fixBtn").addEventListener("click", () => {
+    relimit(); revived++;
+    const raw = Tone.getContext().rawContext;
+    try { raw.suspend().then(() => raw.resume()).catch(() => {}); } catch (e) {}
+  });
   setInterval(() => { const n = performance.now(); lagMax = Math.max(lagMax, n - lagT - 100); lagT = n; }, 100);
   const origReport = reportErr;
   reportErr = (e) => { resets++; origReport(e); };
@@ -2686,8 +2713,15 @@ if (PERF.lite) {
     const pace = n > lastWall ? Math.round(((ct - lastCt) * 1000 / (n - lastWall)) * 100) : 100;
     lastWall = n; lastCt = ct;
     if (running && c.state === "running") paceMin = Math.min(paceMin, pace);
+    // SIG: リミッターの前／後ろの波の大きさ。前だけ鳴っていて後ろが無音なら、リミッターを作り直す
+    let pre = 0, post = 0;
+    try { if (nodes.analyser) pre = peakOf(nodes.analyser.getValue()); } catch (e) {}
+    try { if (nodes.postTap) { nodes.postTap.getFloatTimeDomainData(tapBuf); post = peakOf(tapBuf); } } catch (e) {}
+    deaf = running && pre > 0.003 && !(post > 1e-5) ? deaf + 1 : 0;
+    if (deaf >= 2) { deaf = 0; relim++; relimit(); }
+    const pc = (v) => (Number.isFinite(v) ? Math.round(v * 100) : "NAN");
     $("diag").textContent = "LITE · " + (c.sampleRate / 1000).toFixed(1) + " KHZ · OUT " + Math.round(outLat * 1000) + " MS · PACE " + pace +
-      "% (MIN " + paceMin + ") · LAG " + Math.round(lagMax) + " MS · " + String(c.state).toUpperCase() + " · T " + Math.round(ct) + " · ERR " + resets + (revived ? " · REVIVE " + revived : "");
+      "% (MIN " + paceMin + ") · LAG " + Math.round(lagMax) + " MS · " + String(c.state).toUpperCase() + " · T " + Math.round(ct) + " · ERR " + resets + " · SIG " + pc(pre) + "/" + pc(post) + (revived ? " · REVIVE " + revived : "") + (relim ? " · RELIM " + relim : "");
     lagMax = 0;
     // 端末側の都合で音声が止められたら、起こし直す
     if (running && c.state !== "running") { try { c.resume(); } catch (e) {} }
