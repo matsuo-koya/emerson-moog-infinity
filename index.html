@@ -232,7 +232,7 @@
    非力な端末（Android タブレットなど）では、Tone.js の合成器が作る約1000個の
    音声ノードと畳み込みリバーブ2基を実時間で回しきれず、音が途切れる。軽量モードでは
      ・音声バッファを大きく取る（途切れにくさ優先。遅れは画面側で合わせる）
-     ・標本化周波数を 24kHz に下げる（計算量が半分になる）
+     ・標本化周波数は端末の標準のまま（?sr=24000 で半分に下げられる）
      ・ドラム／オルガン／打鍵ノイズ／残響／コンプを、ブラウザ標準のノードで直接組む
      ・ハイハットの金属音シンセ（最も重い）を省き、ノイズ層だけで鳴らす
      ・画面は30fps、光彩（shadowBlur）なし
@@ -259,11 +259,13 @@ const PERF = (() => {
 const LAT_HINT = Math.max(0.02, Math.min(0.5, parseFloat(QS.get("lat")) || 0.2));
 /* 先読み（秒）。画面側の処理が一瞬詰まっても、ここまでは音の予約が間に合う */
 const LOOK_AHEAD = Math.max(0.1, Math.min(1.5, parseFloat(QS.get("look")) || 0.5));
-const LITE_SR = Math.max(16000, Math.min(48000, parseInt(QS.get("sr"), 10) || 24000));
+/* サンプリング周波数は端末の標準のまま（0）。24kHz に落とすと計算は半分で済むが、
+   Android タブレットで数十秒後に音が消える原因の疑いがあるので既定にしない。試すときは ?sr=24000 */
+const LITE_SR = QS.get("sr") ? Math.max(16000, Math.min(48000, parseInt(QS.get("sr"), 10) || 0)) : 0;
 if (PERF.lite) {
   try {
     const old = Tone.getContext();
-    window.__acOpts.sampleRate = LITE_SR;
+    if (LITE_SR) window.__acOpts.sampleRate = LITE_SR;
     Tone.setContext(new Tone.Context({ latencyHint: LAT_HINT, lookAhead: LOOK_AHEAD }));
     delete window.__acOpts.sampleRate;
     try { old.dispose(); } catch (e) {}
