@@ -1004,13 +1004,13 @@ let rafId = 0;
 const $ = (id) => document.getElementById(id);
 
 // エラーを画面上にも表示(devtoolsなしで報告できるように)
-function reportErr(err) {
+let reportErr = function (err) {
   const el = $("errLine");
   if (el) {
     el.style.display = "block";
     el.textContent = "ERR: " + (err && err.message ? err.message : String(err));
   }
-}
+};
 window.addEventListener("error", (e) => reportErr(e.error || e.message));
 
 // 全オーディオコールバック用の防護壁: 例外がTransportのクロックを殺すのを防ぐ
@@ -2662,10 +2662,22 @@ $("perfBtn").addEventListener("click", () => {
 if (PERF.lite) {
   // 軽量モードの状態（不具合の報告用）
   $("diag").style.display = "block";
+  // PACE: 音声が実時間に追いついている割合（100%未満＝処理落ち）。LAG: 画面側の処理の遅れ
+  let lastWall = performance.now(), lastCt = Tone.getContext().currentTime, lagMax = 0, lagT = performance.now(), paceMin = 100, resets = 0;
+  setInterval(() => { const n = performance.now(); lagMax = Math.max(lagMax, n - lagT - 100); lagT = n; }, 100);
+  const origReport = reportErr;
+  reportErr = (e) => { resets++; origReport(e); };
   const showDiag = () => {
     readLatency();
-    const c = Tone.getContext();
-    $("diag").textContent = "LITE MODE · " + (c.sampleRate / 1000).toFixed(1) + " KHZ · OUT " + Math.round(outLat * 1000) + " MS";
+    const c = Tone.getContext(), n = performance.now(), ct = c.currentTime;
+    const pace = n > lastWall ? Math.round(((ct - lastCt) * 1000 / (n - lastWall)) * 100) : 100;
+    lastWall = n; lastCt = ct;
+    if (running && c.state === "running") paceMin = Math.min(paceMin, pace);
+    $("diag").textContent = "LITE · " + (c.sampleRate / 1000).toFixed(1) + " KHZ · OUT " + Math.round(outLat * 1000) + " MS · PACE " + pace +
+      "% (MIN " + paceMin + ") · LAG " + Math.round(lagMax) + " MS · " + String(c.state).toUpperCase() + " · T " + Math.round(ct) + " · ERR " + resets;
+    lagMax = 0;
+    // 端末側の都合で音声が止められたら、起こし直す
+    if (running && c.state !== "running") { try { c.resume(); } catch (e) {} }
   };
   showDiag(); setInterval(showDiag, 1000);
 }
