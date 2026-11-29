@@ -232,11 +232,11 @@
    非力な端末（Android タブレットなど）では、Tone.js の合成器が作る約1000個の
    音声ノードと畳み込みリバーブ2基を実時間で回しきれず、音が途切れる。軽量モードでは
      ・音声バッファを大きく取る（途切れにくさ優先。遅れは画面側で合わせる）
-     ・標本化周波数は端末の標準のまま（?sr=24000 で半分に下げられる）
+     ・標本化周波数を 24kHz に下げる（計算量が半分になる）
      ・ドラム／オルガン／打鍵ノイズ／残響／コンプを、ブラウザ標準のノードで直接組む
      ・ハイハットの金属音シンセ（最も重い）を省き、ノイズ層だけで鳴らす
      ・画面は30fps、光彩（shadowBlur）なし
-   リードとベースの音色は Tone.js のまま（音の要なので変えない）。
+   リードとベースも標準ノードの単音シンセ（LiteMono）で鳴らす。Tone.js は拍の進行（Transport）だけに使う。
    自動判定のほか、?perf=lite / ?perf=full、または画面の切り替えボタンで選べる。
    ============================================================ */
 /* Tone.js 14 の Tone.Transport / Tone.Draw は読み込み時の文脈に固定されている。
@@ -259,9 +259,8 @@ const PERF = (() => {
 const LAT_HINT = Math.max(0.02, Math.min(0.5, parseFloat(QS.get("lat")) || 0.2));
 /* 先読み（秒）。画面側の処理が一瞬詰まっても、ここまでは音の予約が間に合う */
 const LOOK_AHEAD = Math.max(0.1, Math.min(1.5, parseFloat(QS.get("look")) || 0.5));
-/* サンプリング周波数は端末の標準のまま（0）。24kHz に落とすと計算は半分で済むが、
-   Android タブレットで数十秒後に音が消える原因の疑いがあるので既定にしない。試すときは ?sr=24000 */
-const LITE_SR = QS.get("sr") ? Math.max(16000, Math.min(48000, parseInt(QS.get("sr"), 10) || 0)) : 0;
+/* 標本化周波数。24kHz に下げると計算量が半分になる（12kHz より上の音は出ない）。?sr=48000 で変更 */
+const LITE_SR = Math.max(16000, Math.min(48000, parseInt(QS.get("sr"), 10) || 24000));
 if (PERF.lite) {
   try {
     const old = Tone.getContext();
@@ -317,8 +316,8 @@ const noiseBufs = new WeakMap();
 function noiseBuf(c) {
   let b = noiseBufs.get(c);
   if (!b) {
-    b = c.createBuffer(2, Math.floor(c.sampleRate * 2), c.sampleRate);
-    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    b = c.createBuffer(1, Math.floor(c.sampleRate * 2), c.sampleRate);
+    for (let ch = 0; ch < 1; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
     noiseBufs.set(c, b);
   }
   return b;
@@ -408,6 +407,21 @@ class LiteDist extends LNode {
     this._ws.curve = curve;
   }
 }
+/* コンプレッサーの代わり（軽量モードの最終段）。まとめの音量 → なだらかに頭を丸める曲線。
+   DynamicsCompressor は1サンプルごとの計算が重いので、状態を持たない曲線で代える */
+const LITE_MASTER = parseFloat(QS.get("mg")) || 0.92, LITE_DRUM = parseFloat(QS.get("dg")) || 1.2, LITE_LEAD = parseFloat(QS.get("lg")) || 0.42;
+function liteClip() {
+  const ws = NC().createWaveShaper(), n = 2049, curve = new Float32Array(n), K = 0.6;
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 4 - 2, a = Math.abs(x);       // 入力 ±2 までを受ける
+    const y = a <= K ? a : K + (1 - K) * Math.tanh((a - K) / (1 - K));
+    curve[i] = Math.sign(x) * Math.min(0.98, y);
+  }
+  ws.curve = curve;
+  const pre = NC().createGain(); pre.gain.value = 0.5; pre.connect(ws);   // 曲線の入力域 ±1 に合わせて半分にしてから通す
+  return new LNode(pre, ws, [pre, ws]);
+}
+function liteSum(v) { const g = NC().createGain(); g.gain.value = v; return new LNode(g); }
 function liteComp(o) {
   const c = NC().createDynamicsCompressor();
   c.threshold.value = o.threshold; c.ratio.value = o.ratio; c.knee.value = 30;
@@ -424,6 +438,24 @@ function liteReverb(o) {
   inp.connect(dry); dry.connect(out);
   const pre = D(o.pre || 0.02); inp.connect(pre);
   const merge = c.createChannelMerger(2); all.push(merge);
+  if (o.mono) {
+    // 軽い型: モノラルにまとめてコム4本 → 左右それぞれ別の長さのオールパス1段で広げる
+    pre.channelCount = 1; pre.channelCountMode = "explicit";
+    const sum = G(1);
+    [0.0297, 0.0371, 0.0411, 0.0437].forEach((t) => {
+      const d = D(t), fb = G(Math.pow(10, (-3 * t) / o.decay));
+      const sh = c.createBiquadFilter(); sh.type = "highshelf"; sh.frequency.value = o.damp || 4000; sh.gain.value = -5; all.push(sh);
+      pre.connect(d); d.connect(sh); sh.connect(fb); fb.connect(d); d.connect(sum);
+    });
+    [0.0051, 0.0127].forEach((t, side) => {
+      const v = G(1), d = D(t), fb = G(0.6), ff = G(-0.6), y = G(1);
+      sum.connect(v); v.connect(d); d.connect(fb); fb.connect(v); v.connect(ff); ff.connect(y); d.connect(y);
+      y.connect(merge, 0, side);
+    });
+    merge.connect(wet); wet.connect(out);
+    const node = new LNode(inp, out, all); node.wetIn = pre;   // wetIn: 残響だけに送る入口
+    return node;
+  }
   [[0.0297, 0.0371, 0.0411, 0.0437], [0.0313, 0.0353, 0.0397, 0.0453]].forEach((times, side) => {
     const sum = G(1);
     times.slice(0, o.combs || 4).forEach((t) => {
@@ -444,6 +476,188 @@ function liteReverb(o) {
   merge.connect(wet); wet.connect(out);
   return new LNode(inp, out, all);
 }
+
+/* ---------- リード／ベース用の単音シンセ（Tone.MonoSynth の代わり） ----------
+   発振器（最大2本）→ ローパス → 音量の包絡 → 出力。Tone.js の信号配線を通さないので、
+   同じ音作りでも計算量が桁違いに小さい。呼び出し方は MonoSynth に合わせてある */
+const hold = (prm, t) => { if (prm.cancelAndHoldAtTime) prm.cancelAndHoldAtTime(t); else prm.cancelScheduledValues(t); };
+const hammondWaves = new WeakMap();
+class LiteMono {
+  constructor(o) {
+    const c = NC();
+    this.cfg = {
+      oscillator: { type: "sawtooth" },
+      envelope: { attack: 0.005, decay: 0.1, sustain: 0.9, release: 1 },
+      filter: { Q: 1, rolloff: -12 },
+      filterEnvelope: { attack: 0.06, decay: 0.2, sustain: 0.5, release: 2, baseFrequency: 200, octaves: 3 },
+    };
+    this.noFilter = !!o.noFilter;
+    this.portamento = 0; this._det = 0; this._hz = 220; this.oscs = [];
+    this.mix = c.createGain();
+    this.amp = c.createGain(); this.amp.gain.value = 0;
+    this.out = c.createGain(); this.out.gain.value = dbG(o.volume || 0);
+    this.filters = [];
+    this._merge(o);
+    let node = this.mix;
+    if (!this.noFilter) {
+      const stages = this.cfg.filter.rolloff === -24 ? 2 : 1;
+      for (let i = 0; i < stages; i++) {
+        const f = c.createBiquadFilter(); f.type = "lowpass";
+        // カットオフは128サンプルに1回だけ計算する（毎サンプル係数を作り直さない）
+        try { f.frequency.automationRate = "k-rate"; } catch (e) {}
+        f.frequency.value = this.cfg.filterEnvelope.baseFrequency; f.Q.value = this.cfg.filter.Q;
+        node.connect(f); node = f; this.filters.push(f);
+      }
+    }
+    node.connect(this.amp); this.amp.connect(this.out);
+    this.input = this.output = this.out;
+    this._build();
+    const self = this;
+    this.frequency = {
+      get value() { return self.oscs.length ? self.oscs[0].frequency.value : self._hz; },
+      cancelScheduledValues(t) { self.oscs.forEach((x) => hold(x.frequency, t)); },
+      exponentialRampTo(v, dur, t) { self.oscs.forEach((x) => { hold(x.frequency, t); x.frequency.exponentialRampToValueAtTime(Math.max(1, v), t + dur); }); self._hz = v; },
+    };
+    this.detune = { get value() { return self._det; }, set value(v) { self._det = v; self._tune(); } };
+    this.volume = { rampTo(db, t) { self.out.gain.setTargetAtTime(dbG(db), NC().currentTime, Math.max(0.005, (t || 0.05) / 3)); } };
+    this.filter = { frequency: { targets: this.filters.map((f) => f.frequency) } };
+  }
+  _merge(o) {
+    ["oscillator", "envelope", "filter", "filterEnvelope"].forEach((k) => { if (o[k]) this.cfg[k] = Object.assign({}, k === "oscillator" ? {} : this.cfg[k], o[k]); });
+  }
+  /* 波形の指定を、発振器の並び [{type, cents, gain, am}] に直す（重い合成方式は近い音の2本組で代える） */
+  _plan() {
+    const o = this.cfg.oscillator, t = o.type || "sawtooth", sp = (o.spread || 20) / 2;
+    if (t === "custom") return [{ partials: o.partials, cents: 0, gain: 1 }];
+    if (/^fat/.test(t)) return [{ type: t.slice(3), cents: -sp, gain: 0.62 }, { type: t.slice(3), cents: sp, gain: 0.62 }];
+    if (t === "pwm") return [{ type: "sawtooth", cents: 0, gain: 0.8 }, { type: "sawtooth", cents: 4, gain: -0.8 }];      // 逆相の鋸2本＝幅が揺れる矩形波
+    if (/^fm/.test(t)) return [{ type: t.slice(2), cents: 0, gain: 0.7 }, { type: "sawtooth", cents: o.harmonicity < 1 ? -1200 : 34, gain: 0.55 }];
+    if (/^am/.test(t)) return [{ type: t.slice(2), cents: 0, gain: 1, am: 1200 * Math.log2(o.harmonicity || 1.5) }];
+    return [{ type: t, cents: 0, gain: 1 }];
+  }
+  _build() {
+    const c = NC(), now = c.currentTime;
+    this.oscs.forEach((x) => { try { x.stop(now + 0.02); } catch (e) {} });
+    (this._extra || []).forEach((x) => { try { x.stop(now + 0.02); } catch (e) {} });
+    try { this.mix.disconnect(); } catch (e) {}
+    // 作り直しのたびに mix を新しくする（古い発振器の残りを確実に切る）
+    const mix = c.createGain(); mix.connect(this.filters[0] || this.amp); this.mix = mix;
+    this.oscs = []; this._extra = [];
+    this._planNow = this._plan();
+    this._planNow.forEach((d) => {
+      const osc = c.createOscillator();
+      if (d.partials) {
+        let w = hammondWaves.get(c);
+        if (!w) { const re = new Float32Array(d.partials.length + 1), im = new Float32Array(d.partials.length + 1); d.partials.forEach((v, i) => { im[i + 1] = v; }); w = c.createPeriodicWave(re, im); hammondWaves.set(c, w); }
+        osc.setPeriodicWave(w);
+      } else osc.type = d.type;
+      osc.frequency.value = this._hz;
+      const g = c.createGain(); g.gain.value = d.gain;
+      osc.connect(g); g.connect(mix); osc.start();
+      osc._cents = d.cents; this.oscs.push(osc);
+      if (d.am != null) {
+        // 振幅変調: 変調波を 0..1 に直して音量に掛ける
+        const m = c.createOscillator(), mg = c.createGain();
+        m.type = this.cfg.oscillator.modulationType || "square"; m.frequency.value = this._hz; m._cents = d.am;
+        g.gain.value = 0.5; mg.gain.value = 0.5; m.connect(mg); mg.connect(g.gain); m.start();
+        this.oscs.push(m);
+      }
+    });
+    this._tune();
+  }
+  _tune() { this.oscs.forEach((x) => { x.detune.value = this._det + (x._cents || 0); }); }
+  set(o) {
+    const before = JSON.stringify(this.cfg.oscillator);
+    this._merge(o);
+    if (o.oscillator && JSON.stringify(this.cfg.oscillator) !== before) this._build();
+    if (o.filter && o.filter.Q != null) this.filters.forEach((f) => { f.Q.value = o.filter.Q; });
+  }
+  triggerAttackRelease(freq, dur, time, vel) {
+    const hz = hzOf(freq), d = secOf(dur), e = this.cfg.envelope, fe = this.cfg.filterEnvelope, v = vel == null ? 1 : vel;
+    this.oscs.forEach((x) => {
+      hold(x.frequency, time);
+      if (this.portamento > 0) x.frequency.exponentialRampToValueAtTime(hz, time + this.portamento);
+      else x.frequency.setValueAtTime(hz, time);
+    });
+    this._hz = hz;
+    const g = this.amp.gain, off = Math.max(time + d, time + e.attack + 0.002);
+    hold(g, time);
+    g.linearRampToValueAtTime(v, time + e.attack);
+    g.setTargetAtTime(v * e.sustain, time + e.attack, tcOf(e.decay));
+    g.setTargetAtTime(0, off, tcOf(e.release) );
+    if (this.filters.length) {
+      const top = Math.min(fe.baseFrequency * Math.pow(2, fe.octaves), NC().sampleRate * 0.45), base = Math.min(fe.baseFrequency, top);
+      this.filters.forEach((f) => {
+        const p = f.frequency;
+        hold(p, time);
+        p.linearRampToValueAtTime(top, time + Math.max(0.003, fe.attack));
+        p.setTargetAtTime(base + (top - base) * fe.sustain, time + Math.max(0.003, fe.attack), tcOf(fe.decay));
+        p.setTargetAtTime(base, off, tcOf(fe.release == null ? 0.4 : fe.release));
+      });
+    }
+  }
+  triggerRelease(time) {
+    const t = time == null ? NC().currentTime : time;
+    hold(this.amp.gain, t); this.amp.gain.setTargetAtTime(0, t, tcOf(this.cfg.envelope.release));
+  }
+  /* 使っていない間は出力を外しておく（つながっていない発振器は計算されない） */
+  park(dst, on) { try { this.out.disconnect(); } catch (e) {} if (on) into(this.out, dst); }
+  connect(dst) { into(this.out, dst); this._dst = dst; return this; }
+  dispose() {
+    this.oscs.forEach((x) => { try { x.stop(); x.disconnect(); } catch (e) {} });
+    [this.mix, this.amp, this.out].concat(this.filters).forEach((x) => { try { x.disconnect(); } catch (e) {} });
+  }
+}
+/* 常時動く発振器（LFO）。stop できるよう覚えておく */
+function liteLfo(hz) { const o = NC().createOscillator(); o.frequency.value = hz; o.start(); return o; }
+/* Tone.Vibrato の代わり: 短い遅延の時間を LFO で揺らす */
+function liteVibrato(freq, depth) {
+  const c = NC(), d = c.createDelay(0.02), lfo = liteLfo(freq), amt = c.createGain(), K = 0.0025;
+  d.delayTime.value = K; amt.gain.value = depth * K; lfo.connect(amt); amt.connect(d.delayTime);
+  const n = new LNode(d, d, [d, amt, lfo]);
+  const g = amt.gain;
+  n.depth = {
+    cancelScheduledValues: (t) => hold(g, t),
+    setValueAtTime: (v, t) => g.setValueAtTime(v * K, t),
+    linearRampToValueAtTime: (v, t) => g.linearRampToValueAtTime(v * K, t),
+  };
+  n.frequency = { set value(v) { lfo.frequency.value = v; }, get value() { return lfo.frequency.value; },
+    rampTo(v, t) { lfo.frequency.setTargetAtTime(v, c.currentTime, t / 3); } };
+  n._lfo = lfo;
+  return n;
+}
+/* Tone.Tremolo の代わり: 左右を逆相で揺らす（レスリーの回転感） */
+function liteTremolo(freq) {
+  const c = NC(), inp = c.createGain(), sp = c.createChannelSplitter(2), mg = c.createChannelMerger(2), lfo = liteLfo(freq);
+  inp.channelCount = 1; inp.channelCountMode = "explicit";
+  const gl = c.createGain(), gr = c.createGain(), al = c.createGain(), ar = c.createGain();
+  al.gain.value = 0; ar.gain.value = 0;
+  inp.connect(gl); inp.connect(gr); gl.connect(mg, 0, 0); gr.connect(mg, 0, 1);
+  lfo.connect(al); lfo.connect(ar); al.connect(gl.gain); ar.connect(gr.gain);
+  const n = new LNode(inp, mg, [inp, sp, mg, gl, gr, al, ar, lfo]);
+  n.depth = { rampTo(v, t) { const now = c.currentTime, tc = Math.max(0.01, t / 3);
+    gl.gain.setTargetAtTime(1 - v / 2, now, tc); gr.gain.setTargetAtTime(1 - v / 2, now, tc);
+    al.gain.setTargetAtTime(v / 2, now, tc); ar.gain.setTargetAtTime(-v / 2, now, tc); } };
+  n.frequency = { rampTo(v, t) { lfo.frequency.setTargetAtTime(v, c.currentTime, t / 3); } };
+  n._lfo = lfo;
+  return n;
+}
+/* Tone.PingPongDelay の代わり: 左→右→左と跳ね返る遅延 */
+function litePingPong(sec, feedback, wetAmt) {
+  const c = NC(), inp = c.createGain(), out = c.createGain(), dry = c.createGain(), wet = c.createGain();
+  const a = c.createDelay(1.5), b = c.createDelay(1.5), fb = c.createGain(), mg = c.createChannelMerger(2);
+  a.delayTime.value = sec; b.delayTime.value = sec; fb.gain.value = feedback;
+  a.channelCount = 1; a.channelCountMode = "explicit"; b.channelCount = 1; b.channelCountMode = "explicit";
+  const setWet = (v, now, tc) => { dry.gain.setTargetAtTime(Math.cos(v * Math.PI / 2), now, tc); wet.gain.setTargetAtTime(Math.sin(v * Math.PI / 2), now, tc); };
+  dry.gain.value = Math.cos(wetAmt * Math.PI / 2); wet.gain.value = Math.sin(wetAmt * Math.PI / 2);
+  inp.connect(dry); dry.connect(out);
+  inp.connect(a); a.connect(b); b.connect(fb); fb.connect(a);
+  a.connect(mg, 0, 0); b.connect(mg, 0, 1); mg.connect(wet); wet.connect(out);
+  const n = new LNode(inp, out, [inp, out, dry, wet, a, b, fb, mg]);
+  n.wet = { rampTo(v, t) { setWet(v, c.currentTime, Math.max(0.01, t / 3)); } };
+  return n;
+}
+function litePan(v) { const c = NC(); const p = c.createStereoPanner(); p.pan.value = v; return new LNode(p); }
 /* ============================================================
    EMERSON MOOG INFINITY — スタンドアロン版
    ============================================================ */
@@ -1223,9 +1437,9 @@ function relimit() {
   if (!PERF.lite || !n.comp || !n.limiter) return;
   try { n.comp.output.disconnect(); } catch (e) {}
   try { n.limiter.dispose(); } catch (e) {}
-  n.limiter = liteComp({ threshold: -1, ratio: 20, attack: 0.003, release: 0.01 });
-  into(n.limiter, Tone.getContext().destination);
-  n.comp.connect(n.limiter); into(n.comp, n.analyser);
+  n.limiter = liteClip();
+  n.limiter.output.connect(NC().destination);
+  n.comp.connect(n.limiter); n.comp.output.connect(n.analyser.node);
   if (n.postTap) into(n.limiter, n.postTap);
   if (n.recDest) into(n.limiter, n.recDest);
 }
@@ -1233,15 +1447,17 @@ function relimit() {
 // 軽量モードの音声グラフ。リードとベースは Tone.js、ほかは標準ノードで直接組む
 async function buildAudioLite() {
   const n = nodes, c = NC();
-  n.limiter = liteComp({ threshold: -1, ratio: 20, attack: 0.003, release: 0.01 });
-  into(n.limiter, Tone.getContext().destination);
+  n.limiter = liteClip();
+  n.limiter.output.connect(c.destination);
   // 録画用の出口は、録画を始めるときに初めて作る（使わない出口を常時ぶら下げない）
-  n.comp = liteComp({ threshold: -14, ratio: 3 }).connect(n.limiter);
+  n.comp = liteSum(LITE_MASTER).connect(n.limiter);
   // リミッターの後ろの見張り（ここが無音なら、リミッターを作り直す）
   n.postTap = c.createAnalyser(); n.postTap.fftSize = 1024; into(n.limiter, n.postTap);
-  n.analyser = new Tone.Analyser("waveform", 1024);
-  into(n.comp, n.analyser);
-  n.reverb = liteReverb({ decay: 5.5, pre: 0.02, wet: 0.42, damp: 3800 }).connect(n.comp);
+  const an = c.createAnalyser(); an.fftSize = 1024;
+  const anBuf = new Float32Array(1024);
+  n.analyser = { node: an, getValue() { an.getFloatTimeDomainData(anBuf); return anBuf; }, dispose() { try { an.disconnect(); } catch (e) {} } };
+  n.comp.output.connect(an);
+  n.reverb = liteReverb({ decay: 5.5, pre: 0.02, wet: 0.42, damp: 3800, mono: true }).connect(n.comp);
 
   const leadConfig = {
     oscillator: { type: "fatsawtooth", count: 3, spread: 16 },
@@ -1252,68 +1468,64 @@ async function buildAudioLite() {
       baseFrequency: 320, octaves: 3.6,
     },
   };
-  n.lead = new Tone.MonoSynth(Object.assign({}, leadConfig, { volume: -7 }));
-  n.lead2 = new Tone.MonoSynth(Object.assign({}, leadConfig, { volume: -8.5 }));
+  const G = (v) => { const g = c.createGain(); g.gain.value = v; return g; };
+  n.lead = new LiteMono(Object.assign({}, leadConfig, { volume: -7 }));
+  n.lead2 = new LiteMono(Object.assign({}, leadConfig, { volume: -8.5 }));
   n.lead.detune.value = -7;
   n.lead2.detune.value = 9;
-  n.panL = new Tone.Panner(-0.14);
-  n.panR = new Tone.Panner(0.14);
-  n.leadBus = new Tone.Gain(1);
-  n.leadBus.gain.value = Tone.dbToGain(leadVolDb);
-  n.dist = new Tone.Distortion(0.14);
-  n.vib = new Tone.Vibrato({ frequency: 5.6, depth: 0.06 });
+  // 左右の振り分け（±0.14）は省いてモノラルで通す（後段のトレモロとディレイで広がる）
+  n.panL = liteSum(LITE_LEAD);
+  n.panR = liteSum(LITE_LEAD);
+  n.leadBus = G(Tone.dbToGain(leadVolDb));
+  n.dist = new LiteDist(0.14);
+  n.vib = liteVibrato(5.6, 0.06);
   // レスリー用トレモロ(振幅変調・ステレオ逆相=回転感)。Moog時はdepth 0
-  n.trem = new Tone.Tremolo({ frequency: 6.6, depth: 0, spread: 180 }).start();
-  n.delay = new Tone.PingPongDelay({ delayTime: "8n.", feedback: 0.28, wet: 0.18 });
-  n.lead.chain(n.panL, n.leadBus);
-  n.lead2.chain(n.panR, n.leadBus);
-  n.leadBus.chain(n.dist, n.vib, n.trem, n.delay);
-  into(n.delay, n.reverb);
+  n.trem = liteTremolo(6.6);
+  n.delay = litePingPong(Tone.Time("8n.").toSeconds(), 0.28, 0.18);
+  n.lead.connect(n.panL); n.lead2.connect(n.panR);
+  n.panL.connect(n.leadBus); n.panR.connect(n.leadBus);
+  into(n.leadBus, n.dist); n.dist.connect(n.vib); n.vib.connect(n.trem); n.trem.connect(n.delay); n.delay.connect(n.reverb);
 
-  // Hammond専用ペア: Moogとオシレータを共有しない=型変更事故を構造的に排除
+  // Hammond専用ペア。弾いていない間は出力を外しておく（applyLeadPatch で付け外し）
   const HSET = LEAD_PATCHES[5].set;
-  n.hLead = new Tone.MonoSynth(Object.assign({ volume: -7 }, HSET));
-  n.hLead2 = new Tone.MonoSynth(Object.assign({ volume: -8.5 }, HSET));
+  n.hLead = new LiteMono(Object.assign({ volume: -7, filter: { rolloff: -12 } }, HSET));
+  n.hLead2 = new LiteMono(Object.assign({ volume: -8.5, filter: { rolloff: -12 } }, HSET));
   n.hLead.detune.value = -4;
   n.hLead2.detune.value = 6;
-  n.hLead.connect(n.panL);
-  n.hLead2.connect(n.panR);
 
-  // フィルターLFO(パッチごとに深さ/速さ変化)とフレーズ単位スイープ、凶暴度による明るさ
-  n.fLfo = new Tone.LFO({ frequency: 4, min: 0, max: 0 }).start();
-  n.fSweep = new Tone.Signal(0);
-  n.fRage = new Tone.Signal(0);
-  [n.lead, n.lead2].forEach((s) => {
-    n.fLfo.connect(s.filter.frequency);
-    n.fSweep.connect(s.filter.frequency);
-    n.fRage.connect(s.filter.frequency);
-  });
+  // フィルターLFO・フレーズ単位スイープ・凶暴度による明るさ → 1本にまとめてカットオフへ
+  const fmod = G(1), lfo = liteLfo(4), lfoAmt = G(0);
+  const sweep = c.createConstantSource(), rage = c.createConstantSource();
+  sweep.offset.value = 0; rage.offset.value = 0; sweep.start(); rage.start();
+  lfo.connect(lfoAmt); lfoAmt.connect(fmod); sweep.connect(fmod); rage.connect(fmod);
+  [n.lead, n.lead2].forEach((sy) => sy.filter.frequency.targets.forEach((prm) => fmod.connect(prm)));
+  n.fLfo = { frequency: lfo.frequency, set min(v) {}, set max(v) { lfoAmt.gain.value = v; },
+    dispose() { [lfo, sweep, rage].forEach((x) => { try { x.stop(); x.disconnect(); } catch (e) {} }); try { fmod.disconnect(); lfoAmt.disconnect(); } catch (e) {} } };
+  n.fSweep = sweep.offset;
+  n.fRage = { rampTo(v, dur, t) { const p = rage.offset; hold(p, t); p.linearRampToValueAtTime(v, t + dur); } };
 
   n.keyClick = new LiteNoise({ volume: -20, decay: 0.006, ftype: "highpass", freq: 2500, dest: n.leadBus });
   n.hPerc = new LiteOsc({ volume: -10, decay: 0.18, release: 0.01, dest: n.leadBus });
 
   // ベース: 本体とサブは Tone.js、歪みとEQは標準ノード
-  n.bassBus = new Tone.Gain(1);
-  n.bassBus.gain.value = Tone.dbToGain(bassVolDb);
+  n.bassBus = G(Tone.dbToGain(bassVolDb));
   n.bassDist = new LiteDist(0.05);
   const lo = c.createBiquadFilter(); lo.type = "lowshelf"; lo.frequency.value = 120; lo.gain.value = 3;
   const hi = c.createBiquadFilter(); hi.type = "highshelf"; hi.frequency.value = 2000; hi.gain.value = 1.5;
   lo.connect(hi);
   n.bassEQ = new LNode(lo, hi, [lo, hi]);
   into(n.bassBus, n.bassDist); n.bassDist.connect(n.bassEQ); n.bassEQ.connect(n.comp);
-  n.bass = new Tone.MonoSynth({
+  n.bass = new LiteMono({
     volume: -2,
     oscillator: { type: "square" },
     envelope: { attack: 0.005, decay: 0.15, sustain: 0.7, release: 0.22 },
     filter: { type: "lowpass", Q: 1 },
     filterEnvelope: { attack: 0.005, decay: 0.2, sustain: 0.4, baseFrequency: 120, octaves: 2.5 },
   }).connect(n.bassBus);
-  n.bassSub = new Tone.MonoSynth({
-    volume: -5,
+  n.bassSub = new LiteMono({
+    volume: -5, noFilter: true,
     oscillator: { type: "sine" },
     envelope: { attack: 0.006, decay: 0.2, sustain: 0.8, release: 0.3 },
-    filter: { type: "lowpass", Q: 0.5 },
-    filterEnvelope: { attack: 0.005, decay: 0.1, sustain: 1, baseFrequency: 200, octaves: 0.5 },
   }).connect(n.bassBus);
   n.pickNoise = new LiteNoise({ volume: -13, decay: 0.018, ftype: "bandpass", freq: 2500, dest: n.bassBus });
 
@@ -1322,12 +1534,13 @@ async function buildAudioLite() {
   n.organ = new LiteOrgan(n.organDist);
 
   // ドラム: バス → 歪み → コンプ → 短い残響
-  n.drumBus = new Tone.Gain(1);
-  n.drumBus.gain.value = Tone.dbToGain(drumVolDb);
+  n.drumBus = G(Tone.dbToGain(drumVolDb));
   n.drumDist = new LiteDist(0.14);
-  n.drumComp = liteComp({ threshold: -18, ratio: 4, attack: 0.003, release: 0.12 });
-  n.drumVerb = liteReverb({ decay: 1.4, pre: 0.01, wet: 0.22, damp: 5200, combs: 2, allpass: 1, gain: 0.3 });
-  into(n.drumBus, n.drumDist); n.drumDist.connect(n.drumComp); n.drumComp.connect(n.drumVerb); n.drumVerb.connect(n.comp);
+  // ドラム専用のコンプと残響は省く。音量を合わせ、主の残響へ少しだけ送る
+  n.drumComp = liteSum(LITE_DRUM);
+  n.drumVerb = liteSum(0.22);
+  into(n.drumBus, n.drumDist); n.drumDist.connect(n.drumComp); n.drumComp.connect(n.comp);
+  n.drumComp.connect(n.drumVerb); n.drumVerb.output.connect(n.reverb.wetIn);
   const D = n.drumBus;
   n.kick = new LiteOsc({ volume: -7, pitchDecay: 0.035, octaves: 5, decay: 0.35, dest: D });
   n.kickClick = new LiteNoise({ volume: -19, decay: 0.008, ftype: "highpass", freq: 3500, dest: D });
@@ -1364,6 +1577,7 @@ function applyLeadPatch(i) {
   if (p.hammond) {
     // Hammondペアへ持ち替え: Moog側は確実にリリース
     try { nodes.lead.triggerRelease(); nodes.lead2.triggerRelease(); } catch (e) {}
+    if (nodes.hLead.park) { nodes.hLead.park(nodes.panL, true); nodes.hLead2.park(nodes.panR, true); nodes.lead.park(nodes.panL, false); nodes.lead2.park(nodes.panR, false); }
     nodes.hLead.volume.rampTo(LEAD_V1 + (p.gain || 0), 0.08);
     nodes.hLead2.volume.rampTo(LEAD_V2 + (p.gain || 0), 0.08);
     nodes.dist.distortion = p.drive;
@@ -1372,6 +1586,7 @@ function applyLeadPatch(i) {
   } else {
     // Moogペアへ復帰: Hammond側は確実にリリース
     try { nodes.hLead.triggerRelease(); nodes.hLead2.triggerRelease(); } catch (e) {}
+    if (nodes.lead.park) { nodes.lead.park(nodes.panL, true); nodes.lead2.park(nodes.panR, true); nodes.hLead.park(nodes.panL, false); nodes.hLead2.park(nodes.panR, false); }
     nodes.lead.set(p.set);
     nodes.lead2.set(p.set);
     nodes.lead.volume.rampTo(LEAD_V1 + (p.gain || 0), 0.08);
