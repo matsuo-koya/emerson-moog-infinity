@@ -256,12 +256,14 @@ const PERF = (() => {
   return { lite, touch: (navigator.maxTouchPoints || 0) > 0 || android };
 })();
 const LAT_HINT = Math.max(0.02, Math.min(0.5, parseFloat(QS.get("lat")) || 0.2));
+/* 先読み（秒）。画面側の処理が一瞬詰まっても、ここまでは音の予約が間に合う */
+const LOOK_AHEAD = Math.max(0.1, Math.min(1.5, parseFloat(QS.get("look")) || 0.5));
 const LITE_SR = Math.max(16000, Math.min(48000, parseInt(QS.get("sr"), 10) || 24000));
 if (PERF.lite) {
   try {
     const old = Tone.getContext();
     window.__acOpts.sampleRate = LITE_SR;
-    Tone.setContext(new Tone.Context({ latencyHint: LAT_HINT, lookAhead: 0.3 }));
+    Tone.setContext(new Tone.Context({ latencyHint: LAT_HINT, lookAhead: LOOK_AHEAD }));
     delete window.__acOpts.sampleRate;
     try { old.dispose(); } catch (e) {}
   } catch (e) { console.error(e); }
@@ -2602,18 +2604,29 @@ $("tempoSlider").addEventListener("input", (e) => {
   if (running) TR().bpm.value = v + ms.rage * 12;
 });
 $("intSlider").addEventListener("input", (e) => { intensity = +e.target.value / 100; });
-$("synthVol").addEventListener("input", (e) => {
-  leadVolDb = +e.target.value;
-  if (nodes.leadBus) nodes.leadBus.gain.value = Tone.dbToGain(leadVolDb);
-});
-$("bassVol").addEventListener("input", (e) => {
-  bassVolDb = +e.target.value;
-  if (nodes.bassBus) nodes.bassBus.gain.value = Tone.dbToGain(bassVolDb);
-});
-$("drumVol").addEventListener("input", (e) => {
-  drumVolDb = +e.target.value;
-  if (nodes.drumBus) nodes.drumBus.gain.value = Tone.dbToGain(drumVolDb);
-});
+/* 音量スライダー。指で動かすと1秒に100回以上イベントが来るので、1コマに1回へまとめる。
+   値は予約の列を作り直さず、いまの値からなめらかに寄せる（操作中に音が途切れないように） */
+const volPending = {};
+let volRaf = 0;
+function setBusVol(key, db) {
+  volPending[key] = db;
+  if (volRaf) return;
+  volRaf = requestAnimationFrame(() => {
+    volRaf = 0;
+    for (const k of Object.keys(volPending)) {
+      const bus = nodes[k], g = Tone.dbToGain(volPending[k]);
+      delete volPending[k];
+      if (!bus) continue;
+      try {
+        const prm = bus.gain, t = CX().currentTime;
+        if (prm.setTargetAtTime) prm.setTargetAtTime(g, t, 0.03); else prm.value = g;
+      } catch (e) { try { bus.gain.value = g; } catch (e2) {} }
+    }
+  });
+}
+$("synthVol").addEventListener("input", (e) => { leadVolDb = +e.target.value; setBusVol("leadBus", leadVolDb); });
+$("bassVol").addEventListener("input", (e) => { bassVolDb = +e.target.value; setBusVol("bassBus", bassVolDb); });
+$("drumVol").addEventListener("input", (e) => { drumVolDb = +e.target.value; setBusVol("drumBus", drumVolDb); });
 
 /* ---------- 画面の割り付け・全画面・モード切り替え ---------- */
 let wakeLock = null;
@@ -2634,7 +2647,7 @@ function applyLayout() {
     cab.style.setProperty("--z", Math.max(0.4, z).toFixed(3));
   }
   // 大きく映すときは2倍の解像度で描く
-  const ss = wide || (window.devicePixelRatio || 1) * cab.clientWidth > 1300 ? 2 : 1;
+  const ss = !PERF.lite && (wide || (window.devicePixelRatio || 1) * cab.clientWidth > 1300) ? 2 : 1;
   if (ss !== SS) {
     SS = ss;
     const cv = $("scope");
@@ -2663,7 +2676,7 @@ if (PERF.lite) {
   // 軽量モードの状態（不具合の報告用）
   $("diag").style.display = "block";
   // PACE: 音声が実時間に追いついている割合（100%未満＝処理落ち）。LAG: 画面側の処理の遅れ
-  let lastWall = performance.now(), lastCt = Tone.getContext().currentTime, lagMax = 0, lagT = performance.now(), paceMin = 100, resets = 0;
+  let lastWall = performance.now(), lastCt = Tone.getContext().currentTime, lagMax = 0, lagT = performance.now(), paceMin = 100, resets = 0, frozen = 0, revived = 0;
   setInterval(() => { const n = performance.now(); lagMax = Math.max(lagMax, n - lagT - 100); lagT = n; }, 100);
   const origReport = reportErr;
   reportErr = (e) => { resets++; origReport(e); };
@@ -2674,10 +2687,17 @@ if (PERF.lite) {
     lastWall = n; lastCt = ct;
     if (running && c.state === "running") paceMin = Math.min(paceMin, pace);
     $("diag").textContent = "LITE · " + (c.sampleRate / 1000).toFixed(1) + " KHZ · OUT " + Math.round(outLat * 1000) + " MS · PACE " + pace +
-      "% (MIN " + paceMin + ") · LAG " + Math.round(lagMax) + " MS · " + String(c.state).toUpperCase() + " · T " + Math.round(ct) + " · ERR " + resets;
+      "% (MIN " + paceMin + ") · LAG " + Math.round(lagMax) + " MS · " + String(c.state).toUpperCase() + " · T " + Math.round(ct) + " · ERR " + resets + (revived ? " · REVIVE " + revived : "");
     lagMax = 0;
     // 端末側の都合で音声が止められたら、起こし直す
     if (running && c.state !== "running") { try { c.resume(); } catch (e) {} }
+    // 「動作中」なのに時刻が進まない＝出力が固まっている。いったん止めて開き直す
+    frozen = running && c.state === "running" && pace < 5 ? frozen + 1 : 0;
+    if (frozen >= 3) {
+      frozen = 0; revived++;
+      const raw = c.rawContext;
+      try { raw.suspend().then(() => raw.resume()).catch(() => {}); } catch (e) {}
+    }
   };
   showDiag(); setInterval(showDiag, 1000);
 }
