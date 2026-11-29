@@ -12,6 +12,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EMERSON MOOG INFINITY</title>
+<script>
+/* 軽量モード用: Tone.js は AudioContext を作るとき標本化周波数を指定できない。
+   Tone.js を読み込む前に薄い包みを入れ、あとから window.__acOpts で指定できるようにする */
+(function () {
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  var opts = (window.__acOpts = {});
+  function Wrapped(o) { return new AC(Object.assign({}, o || {}, opts)); }
+  Wrapped.prototype = AC.prototype;
+  window.AudioContext = Wrapped;
+})();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -118,6 +130,31 @@
     background: linear-gradient(180deg, #ffab40 0%, #d98a2a 100%);
     animation: armblink 1.6s infinite;
   }
+  body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  #diag { display: none; margin-top: 6px; }
+  /* 横長の大きな画面（タブレットを横置き）: 左にパネルと鍵盤、右に操作。全体を画面いっぱいに拡大する */
+  body.wide { padding: 8px; }
+  body.wide .cabinet { max-width: none; width: 1264px; flex: none; zoom: var(--z, 1); }
+  body.wide .wood { height: 14px; }
+  body.wide .panel {
+    display: grid; grid-template-columns: 800px minmax(0, 1fr); column-gap: 22px; align-content: start;
+    grid-template-areas: "scope header" "scope controls" "scope export" "scope err" "scope ." "footer footer";
+    grid-template-rows: auto auto auto auto 1fr auto; padding: 14px 20px 10px;
+  }
+  body.wide .header { grid-area: header; margin-bottom: 10px; }
+  body.wide .scope-frame { grid-area: scope; }
+  body.wide .controls { grid-area: controls; margin-top: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; }
+  body.wide .export-row { grid-area: export; gap: 10px; }
+  body.wide #errLine { grid-area: err; }
+  body.wide .footer { grid-area: footer; margin-top: 8px; }
+  body.wide #diag { grid-area: auto; grid-column: 1 / -1; margin-top: 2px; }
+  body.wide .readouts { flex-wrap: nowrap; gap: 6px; }
+  body.wide .readout { flex: 1 1 0; min-width: 0; padding: 6px 8px; overflow: hidden; }
+  body.wide .readout .value { font-size: 11px !important; }
+  body.wide input[type=range] { height: 30px; }
+  body.wide .legend { font-size: 12px; }
+  body.wide #startBtn { grid-column: 1 / -1; padding: 20px; font-size: 17px; }
+  body.wide .mini { padding: 12px 14px; font-size: 11px; flex: 1 1 40%; }
   @keyframes armblink { 50% { box-shadow: 0 0 10px 2px rgba(255,171,64,0.55); } }
   @keyframes recblink { 50% { box-shadow: 0 0 10px 2px rgba(255,80,40,0.5); } }
 </style>
@@ -175,8 +212,11 @@
     <div class="export-row">
       <button id="recBtn" class="mini">● REC VIDEO</button>
       <button id="midiBtn" class="mini">EXPORT MIDI</button>
+      <button id="fullBtn" class="mini">FULL SCREEN</button>
+      <button id="perfBtn" class="mini">MODE</button>
     </div>
     <div id="errLine"></div>
+    <div class="footer" id="diag"></div>
     <div class="footer">
       DUAL VOICE · SUS4 / QUARTAL VOCABULARY · STICKY PITCH BEND · POWER TRIO BACKING · ∞ GENERATION
     </div>
@@ -186,6 +226,219 @@
 
 <script>
 "use strict";
+/* ============================================================
+   軽量モード
+   非力な端末（Android タブレットなど）では、Tone.js の合成器が作る約1000個の
+   音声ノードと畳み込みリバーブ2基を実時間で回しきれず、音が途切れる。軽量モードでは
+     ・音声バッファを大きく取る（途切れにくさ優先。遅れは画面側で合わせる）
+     ・標本化周波数を 24kHz に下げる（計算量が半分になる）
+     ・ドラム／オルガン／打鍵ノイズ／残響／コンプを、ブラウザ標準のノードで直接組む
+     ・ハイハットの金属音シンセ（最も重い）を省き、ノイズ層だけで鳴らす
+     ・画面は30fps、光彩（shadowBlur）なし
+   リードとベースの音色は Tone.js のまま（音の要なので変えない）。
+   自動判定のほか、?perf=lite / ?perf=full、または画面の切り替えボタンで選べる。
+   ============================================================ */
+/* Tone.js 14 の Tone.Transport / Tone.Draw は読み込み時の文脈に固定されている。
+   文脈を差し替えても正しい方を指すよう、毎回いまの文脈から取り出す */
+let pinCtx = null;   // 計測用（オフライン描画のあいだ文脈を固定する）。通常は null
+const CX = () => pinCtx || Tone.getContext();
+const TR = () => CX().transport;
+const DR = () => CX().draw;
+const QS = new URLSearchParams(location.search);
+const PERF = (() => {
+  let forced = QS.get("perf");
+  if (forced === "lite" || forced === "full") { try { localStorage.setItem("emerson.perf", forced); } catch (e) {} }
+  else if (forced === "auto") { try { localStorage.removeItem("emerson.perf"); } catch (e) {} forced = null; }
+  else { try { forced = localStorage.getItem("emerson.perf"); } catch (e) { forced = null; } }
+  const android = /Android/i.test(navigator.userAgent || "");
+  const weak = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4;
+  const lite = forced === "lite" ? true : forced === "full" ? false : (android || weak);
+  return { lite, touch: (navigator.maxTouchPoints || 0) > 0 || android };
+})();
+const LAT_HINT = Math.max(0.02, Math.min(0.5, parseFloat(QS.get("lat")) || 0.2));
+const LITE_SR = Math.max(16000, Math.min(48000, parseInt(QS.get("sr"), 10) || 24000));
+if (PERF.lite) {
+  try {
+    const old = Tone.getContext();
+    window.__acOpts.sampleRate = LITE_SR;
+    Tone.setContext(new Tone.Context({ latencyHint: LAT_HINT, lookAhead: 0.3 }));
+    delete window.__acOpts.sampleRate;
+    try { old.dispose(); } catch (e) {}
+  } catch (e) { console.error(e); }
+}
+/* 画面の描き込み倍率（横長の大画面では2倍で描いて文字をくっきりさせる） */
+let SS = 1, lastFrame = 0;
+const halo = (ctx, color, blur) => { if (!PERF.lite) { ctx.shadowColor = color; ctx.shadowBlur = blur; } };
+/* 出力の遅れ（秒）。鍵盤の光を、耳に届く音に合わせるために使う */
+let outLat = 0;
+function readLatency() {
+  try {
+    const raw = Tone.getContext().rawContext;
+    const nat = raw._nativeAudioContext || raw._nativeContext || raw;
+    const v = (nat.outputLatency || 0) + (nat.baseLatency || 0);
+    if (Number.isFinite(v)) outLat += (Math.min(0.6, v) - outLat) * 0.4;
+  } catch (e) {}
+}
+
+/* ---------- 軽量モードの音源（ブラウザ標準ノードを直接使う） ---------- */
+const NC = () => CX().rawContext;
+const dbG = (db) => Math.pow(10, db / 20);
+const tcOf = (x) => Math.log(x + 1) / Math.log(200);   // Tone.Envelope の指数カーブと同じ時定数
+const secOf = (d) => (typeof d === "number" ? d : Tone.Time(d).toSeconds());
+const hzOf = (f) => (typeof f === "number" ? f : Tone.Frequency(f).toFrequency());
+
+/* 入口と出口だけを持つ箱。Tone のノードとも標準ノードともつなげる */
+class LNode {
+  constructor(inp, out, all) { this.input = inp; this.output = out || inp; this._all = all || [inp]; }
+  connect(dst) { Tone.connect(this.output, dst.input && !(dst instanceof Tone.ToneAudioNode) ? dst.input : dst); return this; }
+  dispose() { this._all.forEach((x) => { try { x.disconnect(); } catch (e) {} }); }
+}
+const into = (src, dst) => Tone.connect(src instanceof LNode ? src.output : src, dst instanceof LNode ? dst.input : dst);
+
+/* Tone.Envelope と同じ形: 直線で立ち上がり → 指数的に sustain へ → 離鍵で指数的に 0 へ。終わる時刻を返す */
+function envOn(g, t, dur, peak, e) {
+  const sus = e.sustain || 0, tcD = tcOf(e.decay), tcR = tcOf(e.release);
+  g.setValueAtTime(0, t);
+  g.linearRampToValueAtTime(peak, t + e.attack);
+  g.setTargetAtTime(peak * sus, t + e.attack, tcD);
+  const off = Math.max(t + dur, t + e.attack + 0.002);
+  g.setTargetAtTime(0, off, tcR);
+  const lv = peak * (sus + (1 - sus) * Math.exp(-(off - t - e.attack) / tcD));  // 離鍵時点の大きさ
+  const end = off + (lv < 0.004 ? 0.03 : Math.min(e.release, tcR * 5));
+  g.setTargetAtTime(0, end - 0.012, 0.003);
+  return end;
+}
+const noiseBufs = new WeakMap();
+function noiseBuf(c) {
+  let b = noiseBufs.get(c);
+  if (!b) {
+    b = c.createBuffer(2, Math.floor(c.sampleRate * 2), c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    noiseBufs.set(c, b);
+  }
+  return b;
+}
+/* NoiseSynth + Filter の代わり。打つたびに「ノイズ→フィルタ→音量」を作り、鳴り終わると消える */
+class LiteNoise {
+  constructor(o) {
+    this.o = o; this.dest = o.dest; this.vol = dbG(o.volume);
+    this.envelope = { attack: o.attack || 0.001, decay: o.decay, sustain: 0, release: 1 };
+    this.freq = o.freq;
+    // n.snareFilter.frequency.setValueAtTime(v, t) の呼び方をそのまま受ける
+    this.filterProxy = { frequency: { setValueAtTime: (v) => { this.freq = v; } }, dispose() {} };
+  }
+  triggerAttackRelease(dur, time, vel) {
+    const c = NC(), s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = noiseBuf(c); s.loop = true;
+    f.type = this.o.ftype; f.frequency.value = Math.min(this.freq, c.sampleRate * 0.45); f.Q.value = 1;
+    s.connect(f); f.connect(g); into(g, this.dest);
+    const end = envOn(g.gain, time, secOf(dur), (vel == null ? 1 : vel) * this.vol, this.envelope);
+    s.start(time, Math.random() * 1.5); s.stop(end + 0.01);
+    s.onended = () => { try { g.disconnect(); } catch (e) {} };
+  }
+  triggerRelease() {}
+  dispose() {}
+}
+/* MembraneSynth / 単純な Synth の代わり（正弦波＋音程の落ち＋音量の包絡） */
+class LiteOsc {
+  constructor(o) {
+    this.o = o; this.dest = o.dest; this.vol = dbG(o.volume);
+    this.envelope = { attack: o.attack || 0.001, decay: o.decay, sustain: 0, release: o.release == null ? 1.4 : o.release };
+  }
+  triggerAttackRelease(note, dur, time, vel) {
+    const c = NC(), osc = c.createOscillator(), g = c.createGain(), hz = hzOf(note);
+    if (this.o.octaves) {
+      osc.frequency.setValueAtTime(hz * this.o.octaves, time);
+      osc.frequency.exponentialRampToValueAtTime(hz, time + this.o.pitchDecay);
+    } else osc.frequency.value = hz;
+    osc.connect(g); into(g, this.dest);
+    const end = envOn(g.gain, time, secOf(dur), (vel == null ? 1 : vel) * this.vol, this.envelope);
+    osc.start(time); osc.stop(end + 0.01);
+    osc.onended = () => { try { g.disconnect(); } catch (e) {} };
+  }
+  triggerRelease() {}
+  dispose() {}
+}
+/* PolySynth(オルガンの和音) の代わり */
+class LiteOrgan {
+  constructor(dest) {
+    this.out = NC().createGain(); this.out.gain.value = dbG(-17); into(this.out, dest);
+    this.osc = { type: "sine" };
+    this.envelope = { attack: 0.01, decay: 0.3, sustain: 0.6, release: 0.4 };
+  }
+  set(o) {
+    if (o.oscillator) this.osc = o.oscillator;
+    if (o.volume != null) this.out.gain.value = dbG(o.volume);
+  }
+  triggerAttackRelease(notes, dur, time, vel) {
+    const c = NC(), d = secOf(dur), fat = /^fat/.test(this.osc.type);
+    (Array.isArray(notes) ? notes : [notes]).forEach((note) => {
+      const g = c.createGain(), hz = hzOf(note);
+      const end = envOn(g.gain, time, d, vel == null ? 1 : vel, this.envelope);
+      const voices = fat ? [-0.5, 0.5].map((k) => k * (this.osc.spread || 12)) : [0];
+      voices.forEach((cents, i) => {
+        const osc = c.createOscillator();
+        osc.type = fat ? this.osc.type.slice(3) : this.osc.type;
+        osc.frequency.value = hz; osc.detune.value = cents;
+        if (fat) { const pre = c.createGain(); pre.gain.value = dbG(-6 - voices.length * 1.1); osc.connect(pre); pre.connect(g); }
+        else osc.connect(g);
+        osc.start(time); osc.stop(end + 0.01);
+        if (i === 0) osc.onended = () => { try { g.disconnect(); } catch (e) {} };
+      });
+      g.connect(this.out);
+    });
+  }
+  triggerRelease() {}
+  dispose() { try { this.out.disconnect(); } catch (e) {} }
+}
+/* Tone.Distortion と同じ曲線のウェーブシェイパー */
+class LiteDist extends LNode {
+  constructor(amount) { const ws = NC().createWaveShaper(); super(ws); this._ws = ws; this.distortion = amount; }
+  get distortion() { return this._d; }
+  set distortion(v) {
+    if (v === this._d) return;
+    this._d = v;
+    const n = 2048, k = v * 100, deg = Math.PI / 180, curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; curve[i] = x === 0 ? 0 : ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x)); }
+    this._ws.curve = curve;
+  }
+}
+function liteComp(o) {
+  const c = NC().createDynamicsCompressor();
+  c.threshold.value = o.threshold; c.ratio.value = o.ratio; c.knee.value = 30;
+  c.attack.value = o.attack == null ? 0.003 : o.attack; c.release.value = o.release == null ? 0.25 : o.release;
+  return new LNode(c);
+}
+/* 遅延線で組んだ軽い残響（シュレーダー型：並列コム4本×左右＋直列オールパス2段）。
+   畳み込みと違い、遅延とフィルタだけで済むので非力な端末でも実時間で回る */
+function liteReverb(o) {
+  const c = NC(), all = [];
+  const G = (v) => { const g = c.createGain(); g.gain.value = v; all.push(g); return g; };
+  const D = (t) => { const d = c.createDelay(0.2); d.delayTime.value = t; all.push(d); return d; };
+  const inp = G(1), out = G(1), dry = G(Math.cos(o.wet * Math.PI / 2)), wet = G(Math.sin(o.wet * Math.PI / 2) * (o.gain || 0.14));
+  inp.connect(dry); dry.connect(out);
+  const pre = D(o.pre || 0.02); inp.connect(pre);
+  const merge = c.createChannelMerger(2); all.push(merge);
+  [[0.0297, 0.0371, 0.0411, 0.0437], [0.0313, 0.0353, 0.0397, 0.0453]].forEach((times, side) => {
+    const sum = G(1);
+    times.slice(0, o.combs || 4).forEach((t) => {
+      const d = D(t), fb = G(Math.pow(10, (-3 * t) / o.decay));
+      // 高域だけを削る棚型（利得は全帯域で1以下＝帰還しても発散しない）
+      const sh = c.createBiquadFilter(); sh.type = "highshelf"; sh.frequency.value = o.damp || 4000; sh.gain.value = -5; all.push(sh);
+      pre.connect(d); d.connect(sh); sh.connect(fb); fb.connect(d); d.connect(sum);
+    });
+    // オールパス: v = x + g·v[n-D], y = -g·v + v[n-D]
+    let node = sum;
+    [0.0051 + side * 0.0004, 0.0127 - side * 0.0006].slice(0, o.allpass || 2).forEach((t) => {
+      const v = G(1), d = D(t), fb = G(0.6), ff = G(-0.6), y = G(1);
+      node.connect(v); v.connect(d); d.connect(fb); fb.connect(v); v.connect(ff); ff.connect(y); d.connect(y);
+      node = y;
+    });
+    node.connect(merge, 0, side);
+  });
+  merge.connect(wet); wet.connect(out);
+  return new LNode(inp, out, all);
+}
 /* ============================================================
    EMERSON MOOG INFINITY — スタンドアロン版
    ============================================================ */
@@ -774,20 +1027,23 @@ function safe(fn) {
 // 指定ティックで描画スレッド処理を正しく予約する
 // (Draw.scheduleはAudioContext絶対秒を要求するため、Transportイベント経由で実時刻を渡す)
 function drawAt(tick, fn) {
-  Tone.Transport.scheduleOnce(safe((time) => {
-    Tone.Draw.schedule(safe(fn), time);
+  TR().scheduleOnce(safe((time) => {
+    DR().schedule(safe(fn), time);
   }), tick + "i");
 }
 
 // ---------- オーディオ構築 ----------
 async function buildAudio() {
   await Tone.start();
+  if (PERF.lite) return buildAudioLite();
   const n = nodes;
 
   n.limiter = new Tone.Limiter(-1).toDestination();
   // 録画用: マスターをMediaStreamにも分岐
-  n.recDest = Tone.getContext().rawContext.createMediaStreamDestination();
-  n.limiter.connect(n.recDest);
+  if (Tone.getContext().rawContext.createMediaStreamDestination) {
+    n.recDest = Tone.getContext().rawContext.createMediaStreamDestination();
+    n.limiter.connect(n.recDest);
+  }
   n.comp = new Tone.Compressor({ threshold: -14, ratio: 3 }).connect(n.limiter);
   n.analyser = new Tone.Analyser("waveform", 1024);
   n.comp.connect(n.analyser);
@@ -952,6 +1208,118 @@ async function buildAudio() {
   });
   n.crashFilter = new Tone.Filter(4500, "highpass");
   n.crash.chain(n.crashFilter, n.drumBus);
+
+  built = true;
+}
+
+// 軽量モードの音声グラフ。リードとベースは Tone.js、ほかは標準ノードで直接組む
+async function buildAudioLite() {
+  const n = nodes, c = NC();
+  n.limiter = liteComp({ threshold: -1, ratio: 20, attack: 0.003, release: 0.01 });
+  into(n.limiter, Tone.getContext().destination);
+  if (c.createMediaStreamDestination) { n.recDest = c.createMediaStreamDestination(); into(n.limiter, n.recDest); }
+  n.comp = liteComp({ threshold: -14, ratio: 3 }).connect(n.limiter);
+  n.analyser = new Tone.Analyser("waveform", 1024);
+  into(n.comp, n.analyser);
+  n.reverb = liteReverb({ decay: 5.5, pre: 0.02, wet: 0.42, damp: 3800 }).connect(n.comp);
+
+  const leadConfig = {
+    oscillator: { type: "fatsawtooth", count: 3, spread: 16 },
+    envelope: { attack: 0.004, decay: 0.12, sustain: 0.85, release: 0.25 },
+    filter: { type: "lowpass", rolloff: -24, Q: 2.2 },
+    filterEnvelope: {
+      attack: 0.004, decay: 0.35, sustain: 0.55, release: 0.4,
+      baseFrequency: 320, octaves: 3.6,
+    },
+  };
+  n.lead = new Tone.MonoSynth(Object.assign({}, leadConfig, { volume: -7 }));
+  n.lead2 = new Tone.MonoSynth(Object.assign({}, leadConfig, { volume: -8.5 }));
+  n.lead.detune.value = -7;
+  n.lead2.detune.value = 9;
+  n.panL = new Tone.Panner(-0.14);
+  n.panR = new Tone.Panner(0.14);
+  n.leadBus = new Tone.Gain(1);
+  n.leadBus.gain.value = Tone.dbToGain(leadVolDb);
+  n.dist = new Tone.Distortion(0.14);
+  n.vib = new Tone.Vibrato({ frequency: 5.6, depth: 0.06 });
+  // レスリー用トレモロ(振幅変調・ステレオ逆相=回転感)。Moog時はdepth 0
+  n.trem = new Tone.Tremolo({ frequency: 6.6, depth: 0, spread: 180 }).start();
+  n.delay = new Tone.PingPongDelay({ delayTime: "8n.", feedback: 0.28, wet: 0.18 });
+  n.lead.chain(n.panL, n.leadBus);
+  n.lead2.chain(n.panR, n.leadBus);
+  n.leadBus.chain(n.dist, n.vib, n.trem, n.delay);
+  into(n.delay, n.reverb);
+
+  // Hammond専用ペア: Moogとオシレータを共有しない=型変更事故を構造的に排除
+  const HSET = LEAD_PATCHES[5].set;
+  n.hLead = new Tone.MonoSynth(Object.assign({ volume: -7 }, HSET));
+  n.hLead2 = new Tone.MonoSynth(Object.assign({ volume: -8.5 }, HSET));
+  n.hLead.detune.value = -4;
+  n.hLead2.detune.value = 6;
+  n.hLead.connect(n.panL);
+  n.hLead2.connect(n.panR);
+
+  // フィルターLFO(パッチごとに深さ/速さ変化)とフレーズ単位スイープ、凶暴度による明るさ
+  n.fLfo = new Tone.LFO({ frequency: 4, min: 0, max: 0 }).start();
+  n.fSweep = new Tone.Signal(0);
+  n.fRage = new Tone.Signal(0);
+  [n.lead, n.lead2].forEach((s) => {
+    n.fLfo.connect(s.filter.frequency);
+    n.fSweep.connect(s.filter.frequency);
+    n.fRage.connect(s.filter.frequency);
+  });
+
+  n.keyClick = new LiteNoise({ volume: -20, decay: 0.006, ftype: "highpass", freq: 2500, dest: n.leadBus });
+  n.hPerc = new LiteOsc({ volume: -10, decay: 0.18, release: 0.01, dest: n.leadBus });
+
+  // ベース: 本体とサブは Tone.js、歪みとEQは標準ノード
+  n.bassBus = new Tone.Gain(1);
+  n.bassBus.gain.value = Tone.dbToGain(bassVolDb);
+  n.bassDist = new LiteDist(0.05);
+  const lo = c.createBiquadFilter(); lo.type = "lowshelf"; lo.frequency.value = 120; lo.gain.value = 3;
+  const hi = c.createBiquadFilter(); hi.type = "highshelf"; hi.frequency.value = 2000; hi.gain.value = 1.5;
+  lo.connect(hi);
+  n.bassEQ = new LNode(lo, hi, [lo, hi]);
+  into(n.bassBus, n.bassDist); n.bassDist.connect(n.bassEQ); n.bassEQ.connect(n.comp);
+  n.bass = new Tone.MonoSynth({
+    volume: -2,
+    oscillator: { type: "square" },
+    envelope: { attack: 0.005, decay: 0.15, sustain: 0.7, release: 0.22 },
+    filter: { type: "lowpass", Q: 1 },
+    filterEnvelope: { attack: 0.005, decay: 0.2, sustain: 0.4, baseFrequency: 120, octaves: 2.5 },
+  }).connect(n.bassBus);
+  n.bassSub = new Tone.MonoSynth({
+    volume: -5,
+    oscillator: { type: "sine" },
+    envelope: { attack: 0.006, decay: 0.2, sustain: 0.8, release: 0.3 },
+    filter: { type: "lowpass", Q: 0.5 },
+    filterEnvelope: { attack: 0.005, decay: 0.1, sustain: 1, baseFrequency: 200, octaves: 0.5 },
+  }).connect(n.bassBus);
+  n.pickNoise = new LiteNoise({ volume: -13, decay: 0.018, ftype: "bandpass", freq: 2500, dest: n.bassBus });
+
+  n.organDist = new LiteDist(0.3);
+  n.organDist.connect(n.reverb);
+  n.organ = new LiteOrgan(n.organDist);
+
+  // ドラム: バス → 歪み → コンプ → 短い残響
+  n.drumBus = new Tone.Gain(1);
+  n.drumBus.gain.value = Tone.dbToGain(drumVolDb);
+  n.drumDist = new LiteDist(0.14);
+  n.drumComp = liteComp({ threshold: -18, ratio: 4, attack: 0.003, release: 0.12 });
+  n.drumVerb = liteReverb({ decay: 1.4, pre: 0.01, wet: 0.22, damp: 5200, combs: 2, allpass: 1, gain: 0.3 });
+  into(n.drumBus, n.drumDist); n.drumDist.connect(n.drumComp); n.drumComp.connect(n.drumVerb); n.drumVerb.connect(n.comp);
+  const D = n.drumBus;
+  n.kick = new LiteOsc({ volume: -7, pitchDecay: 0.035, octaves: 5, decay: 0.35, dest: D });
+  n.kickClick = new LiteNoise({ volume: -19, decay: 0.008, ftype: "highpass", freq: 3500, dest: D });
+  n.snare = new LiteNoise({ volume: -12, decay: 0.16, ftype: "highpass", freq: 1400, dest: D });
+  n.snareFilter = n.snare.filterProxy;
+  n.snareTone = new LiteOsc({ volume: -13, pitchDecay: 0.008, octaves: 1.5, decay: 0.09, dest: D });
+  // ハット: 金属音シンセは省き、ノイズ層を少し持ち上げて代える
+  n.hatMetal = { envelope: {}, triggerAttackRelease() {}, dispose() {} };
+  n.hat = new LiteNoise({ volume: -18, decay: 0.035, ftype: "highpass", freq: 9000, dest: D });
+  n.buzz = new LiteNoise({ volume: -28, attack: 0.002, decay: 0.06, ftype: "bandpass", freq: 1400, dest: D });
+  n.tom = new LiteOsc({ volume: -8, pitchDecay: 0.06, octaves: 3, decay: 0.3, dest: D });
+  n.crash = new LiteNoise({ volume: -16, decay: 1.1, ftype: "highpass", freq: 4500, dest: D });
 
   built = true;
 }
@@ -1313,15 +1681,15 @@ function buildBacking() {
 
   // ウォッチドッグ: チェーンが途絶えたら2小節ごとの検査で自動復旧
   n.watchdog = new Tone.Loop(safe((time) => {
-    const now = Tone.Transport.ticks;
-    if (now > lastChainTick + Tone.Transport.PPQ) {
+    const now = TR().ticks;
+    if (now > lastChainTick + TR().PPQ) {
       console.warn("phrase chain revived by watchdog");
       // 鳴きっぱなしのノートを強制リリースしてから蘇生
       try {
         n.lead.triggerRelease(time); n.lead2.triggerRelease(time);
         n.hLead.triggerRelease(time); n.hLead2.triggerRelease(time);
       } catch (e) {}
-      const revive = now + Tone.Transport.PPQ;
+      const revive = now + TR().PPQ;
       lastChainTick = revive;
       schedulePhrase(revive);
     }
@@ -1373,7 +1741,7 @@ function playEvent(ev, time) {
       porta: Math.min(ev.porta || 0, 0.004), scoop: 0, bend: null, fall: false,
     });
   }
-  const secPerBeat = 60 / Tone.Transport.bpm.value;
+  const secPerBeat = 60 / TR().bpm.value;
   const durSec = Math.max(0.05, ev.durBeats * secPerBeat * 0.92);
   const steps = MODES[ms.mode].steps;
   const clampM = (m) => Math.min(96, Math.max(53, m));
@@ -1459,14 +1827,14 @@ function schedulePhrase(startTick) {
   } catch (err) {
     // 例外でチェーンを殺さない: 1小節後に再試行
     console.error("schedulePhrase error:", err);
-    const retry = Tone.Transport.ticks + 4 * Tone.Transport.PPQ;
+    const retry = TR().ticks + 4 * TR().PPQ;
     lastChainTick = retry;
-    Tone.Transport.scheduleOnce(() => schedulePhrase(retry), retry + "i");
+    TR().scheduleOnce(() => schedulePhrase(retry), retry + "i");
   }
 }
 
 function schedulePhraseInner(startTick) {
-  const PPQ = Tone.Transport.PPQ;
+  const PPQ = TR().PPQ;
 
   advanceRage();
   const rage = ms.rage;
@@ -1512,7 +1880,7 @@ function schedulePhraseInner(startTick) {
   }
 
   // 凶暴度に応じてフィルターの明るさを漸増(オーディオ側)
-  Tone.Transport.scheduleOnce(safe((time) => {
+  TR().scheduleOnce(safe((time) => {
     nodes.fRage.rampTo(rage * 450, 1.5, time);
   }), startTick + "i");
   // ドライブとテンポは描画側で段階更新
@@ -1523,8 +1891,8 @@ function schedulePhraseInner(startTick) {
     const target = Math.min(0.85, p.drive + rage * boost);
     if (Math.abs(nodes.dist.distortion - target) > 0.02) nodes.dist.distortion = target;
     const bpmTarget = ms.baseBpm + rage * 12;
-    if (Math.abs(Tone.Transport.bpm.value - bpmTarget) > 0.5) {
-      Tone.Transport.bpm.value = bpmTarget;
+    if (Math.abs(TR().bpm.value - bpmTarget) > 0.5) {
+      TR().bpm.value = bpmTarget;
     }
   });
 
@@ -1563,8 +1931,8 @@ function schedulePhraseInner(startTick) {
   // 走句系はフレーズ全体でフィルターを開いていくスイープ
   if (["machineGun", "fastRun", "cellRun", "trill"].includes(type) && Math.random() < 0.6) {
     const lenBeats = phrase.lengthBeats;
-    Tone.Transport.scheduleOnce(safe((time) => {
-      const dur = lenBeats * 60 / Tone.Transport.bpm.value;
+    TR().scheduleOnce(safe((time) => {
+      const dur = lenBeats * 60 / TR().bpm.value;
       nodes.fSweep.cancelScheduledValues(time);
       nodes.fSweep.setValueAtTime(-110, time);
       nodes.fSweep.linearRampToValueAtTime(1300, time + dur * 0.85);
@@ -1574,7 +1942,7 @@ function schedulePhraseInner(startTick) {
 
   phrase.events.forEach((ev) => {
     const tick = startTick + Math.round(ev.beat * PPQ);
-    Tone.Transport.scheduleOnce(safe((time) => {
+    TR().scheduleOnce(safe((time) => {
       playEvent(Object.assign({}, ev, { deg: ev.deg + octShift }), time);
     }), tick + "i");
   });
@@ -1590,7 +1958,7 @@ function schedulePhraseInner(startTick) {
   const safeLen = Number.isFinite(rawLen) && rawLen > 0 ? rawLen : 4;
   const endTick = startTick + Math.round(safeLen * PPQ);
   lastChainTick = endTick;
-  Tone.Transport.scheduleOnce(() => schedulePhrase(endTick),
+  TR().scheduleOnce(() => schedulePhrase(endTick),
     Math.max(startTick + 1, endTick - PPQ / 2) + "i");
 }
 
@@ -1639,8 +2007,9 @@ function drawJack(g, j) {
 let panelCache = null;
 function buildPanelCache() {
   const c = document.createElement("canvas");
-  c.width = 640; c.height = PANEL_H;
+  c.width = 640 * SS; c.height = PANEL_H * SS;
   const g = c.getContext("2d");
+  g.scale(SS, SS);
   g.fillStyle = "#0d0a07"; g.fillRect(0, 0, 640, PANEL_H);
   const mods = [
     { x: 6,   y: 6,   w: 240, h: 94, title: "921 VOLTAGE CONTROLLED OSCILLATORS" },
@@ -1698,8 +2067,9 @@ function buildPanelCache() {
 let hammondCache = null;
 function buildHammondCache() {
   const c = document.createElement("canvas");
-  c.width = 640; c.height = PANEL_H;
+  c.width = 640 * SS; c.height = PANEL_H * SS;
   const g = c.getContext("2d");
+  g.scale(SS, SS);
   g.fillStyle = "#120d08"; g.fillRect(0, 0, 640, PANEL_H);
   g.strokeStyle = "#4a2f1b"; g.lineWidth = 3;
   g.strokeRect(4, 4, 632, PANEL_H - 8); // 木目キャビネットの縁
@@ -1781,7 +2151,7 @@ function drawHammondDynamics(ctx) {
   leslieVis += (targetVis - leslieVis) * Math.min(1, dt * 1.2);
   leslieAngle += leslieVis * 2 * Math.PI * dt;
   ctx.fillStyle = "#ffab40";
-  ctx.shadowColor = "#ff9d2e"; ctx.shadowBlur = 8;
+  halo(ctx, "#ff9d2e", 8);
   ctx.beginPath();
   ctx.arc(534 + Math.cos(leslieAngle) * 15, 148 + Math.sin(leslieAngle) * 15, 4, 0, 7);
   ctx.fill();
@@ -1812,17 +2182,21 @@ function drawCable(g, aId, bId, color) {
   }
 }
 
-function drawScope() {
+function drawScope(ts) {
+  // 軽量モードは30fps（1コマおき）
+  if (PERF.lite && ts && ts - lastFrame < 30) { rafId = requestAnimationFrame(drawScope); return; }
+  lastFrame = ts || 0;
   const canvas = $("scope");
   const ctx = canvas.getContext("2d");
-  const w = canvas.width, h = canvas.height;
+  const w = 640, h = 340;
+  ctx.setTransform(SS, 0, 0, SS, 0, 0);
   if (!panelCache) panelCache = buildPanelCache();
   if (!hammondCache) hammondCache = buildHammondCache();
   const hammondView = ms.hammond;
 
   // --- パネル(IIIc / Hammond C-3 切替) ---
   ctx.clearRect(0, 0, w, h);
-  ctx.drawImage(hammondView ? hammondCache : panelCache, 0, 0);
+  ctx.drawImage(hammondView ? hammondCache : panelCache, 0, 0, 640, PANEL_H);
 
   // ノブのなめらか追従
   for (const key of Object.keys(panel.targets)) {
@@ -1850,7 +2224,7 @@ function drawScope() {
   ctx.fillText(panel.oscLabel, 126, 96);
   ctx.textAlign = "left";
   ctx.fillStyle = panel.sub ? "#ffab40" : "#3a2c1a";
-  if (panel.sub) { ctx.shadowColor = "#ff9d2e"; ctx.shadowBlur = 8; }
+  if (panel.sub) { halo(ctx, "#ff9d2e", 8); }
   ctx.beginPath(); ctx.arc(204, 62, 4.5, 0, 7); ctx.fill();
   ctx.shadowBlur = 0;
   // パッチ名プレート
@@ -1871,11 +2245,10 @@ function drawScope() {
     ctx.globalCompositeOperation = "screen";
     ctx.globalAlpha = 0.34;
     ctx.strokeStyle = "#ffb14d";
-    ctx.shadowColor = "#ff9d2e";
-    ctx.shadowBlur = 6;
+    halo(ctx, "#ff9d2e", 6);
     ctx.lineWidth = 2;
     ctx.beginPath();
-    for (let i = 0; i < vals.length; i++) {
+    for (let i = 0; i < vals.length; i += PERF.lite ? 4 : 1) {
       const x = (i / vals.length) * w;
       const y = PANEL_H / 2 + vals[i] * PANEL_H * 0.8;
       i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
@@ -1887,7 +2260,8 @@ function drawScope() {
   // --- 鍵盤ゾーン ---
   ctx.fillStyle = "#0a0805";
   ctx.fillRect(0, PANEL_H, w, h - PANEL_H);
-  const now = Tone.now();
+  // 軽量モードは先読みと出力の遅れが大きいので、耳に届く時刻に合わせて光らせる
+  const now = PERF.lite ? CX().currentTime - outLat : Tone.now();
   for (let i = activeNotes.length - 1; i >= 0; i--) {
     if (now > activeNotes[i].t1 + 0.3) activeNotes.splice(i, 1);
   }
@@ -1910,7 +2284,7 @@ function drawScope() {
       : "#cfc4aa";
     ctx.fillRect(x + 0.5, KB_Y, wKeyW - 1, KB_H);
     if (g) {
-      ctx.shadowColor = V_GLOW[g.v]; ctx.shadowBlur = 12;
+      halo(ctx, V_GLOW[g.v], 12);
       ctx.fillRect(x + 0.5, KB_Y, wKeyW - 1, KB_H);
       ctx.shadowBlur = 0;
     }
@@ -1925,7 +2299,7 @@ function drawScope() {
       : "#17120d";
     ctx.fillRect(x, KB_Y, bw, bh);
     if (g) {
-      ctx.shadowColor = V_GLOW[g.v]; ctx.shadowBlur = 10;
+      halo(ctx, V_GLOW[g.v], 10);
       ctx.fillRect(x, KB_Y, bw, bh);
       ctx.shadowBlur = 0;
     }
@@ -1953,7 +2327,7 @@ function drawScope() {
     const frac = mf - lo;
     const cx = keyCenterX(lo) + (keyCenterX(hi) - keyCenterX(lo)) * frac;
     ctx.fillStyle = V_GLOW[v];
-    ctx.shadowColor = V_GLOW[v]; ctx.shadowBlur = 10;
+    halo(ctx, V_GLOW[v], 10);
     ctx.beginPath(); ctx.arc(cx, KB_Y - 4, 4, 0, 7); ctx.fill();
     ctx.fillRect(cx - 1, KB_Y, 2, 12);
     ctx.shadowBlur = 0;
@@ -1967,7 +2341,7 @@ function drawScope() {
   ctx.fillStyle = "#ffb14d";
   ctx.fillText(
     "FURY " + "\u25AE".repeat(bars) + "\u25AF".repeat(8 - bars) + " " + viz.stage +
-    "    " + Math.round(Tone.Transport.bpm.value) + " BPM",
+    "    " + Math.round(TR().bpm.value) + " BPM",
     10, 328
   );
 
@@ -1996,7 +2370,7 @@ function startSentinel() {
   sentinelTimer = setInterval(() => {
     if (!running) return;
     // クロック停止検知
-    const t = Tone.Transport.ticks;
+    const t = TR().ticks;
     if (t === lastSeenTicks) {
       stallCount++;
       if (stallCount >= 2 && Date.now() - lastAutoRestart > 30000) {
@@ -2056,15 +2430,15 @@ async function start() {
     $("patchVal").textContent = LEAD_PATCHES[0].name;
     $("rageVal").textContent = "▮▮▮▯▯▯▯▯ BOIL";
 
-    Tone.Transport.bpm.value = +$("tempoSlider").value;
+    TR().bpm.value = +$("tempoSlider").value;
     buildBacking();
-    lastChainTick = 4 * Tone.Transport.PPQ;
-    schedulePhrase(4 * Tone.Transport.PPQ);
+    lastChainTick = 4 * TR().PPQ;
+    schedulePhrase(4 * TR().PPQ);
     const t0 = Tone.now() + 0.15;
     midiRec.events = [];
     midiRec.startCtx = t0;
     activeNotes.length = 0;
-    Tone.Transport.start(t0);
+    TR().start(t0);
     running = true;
     startSentinel();
     // 録画待機中なら演奏開始と同時に録画開始
@@ -2078,6 +2452,7 @@ async function start() {
     btn.classList.add("stop");
     cancelAnimationFrame(rafId);
     drawScope();
+    holdWake();
   } finally {
     btn.disabled = false;
     if (!running) btn.textContent = "START";
@@ -2088,8 +2463,8 @@ function stop() {
   const n = nodes;
   clearInterval(sentinelTimer);
   if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
-  Tone.Transport.stop();
-  Tone.Transport.cancel();
+  TR().stop();
+  TR().cancel();
   ["bassSeq", "drumSeq", "organLoop", "watchdog"].forEach((k) => {
     if (n[k]) { n[k].stop(); n[k].dispose(); n[k] = null; }
   });
@@ -2224,7 +2599,7 @@ $("tempoSlider").addEventListener("input", (e) => {
   const v = +e.target.value;
   ms.baseBpm = v;
   $("tempoVal").textContent = v + " BPM";
-  if (running) Tone.Transport.bpm.value = v + ms.rage * 12;
+  if (running) TR().bpm.value = v + ms.rage * 12;
 });
 $("intSlider").addEventListener("input", (e) => { intensity = +e.target.value / 100; });
 $("synthVol").addEventListener("input", (e) => {
@@ -2239,6 +2614,62 @@ $("drumVol").addEventListener("input", (e) => {
   drumVolDb = +e.target.value;
   if (nodes.drumBus) nodes.drumBus.gain.value = Tone.dbToGain(drumVolDb);
 });
+
+/* ---------- 画面の割り付け・全画面・モード切り替え ---------- */
+let wakeLock = null;
+async function holdWake() {
+  try { if (navigator.wakeLock && document.visibilityState === "visible") wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (running) holdWake(); });
+
+function applyLayout() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const want = QS.get("layout");
+  const wide = want === "wide" || (want !== "normal" && PERF.touch && vw >= 900 && vw / vh >= 1.45);
+  document.body.classList.toggle("wide", wide);
+  const cab = $("cab");
+  if (wide) {
+    cab.style.setProperty("--z", 1);
+    const z = Math.min((vw - 16) / cab.offsetWidth, (vh - 16) / cab.offsetHeight);
+    cab.style.setProperty("--z", Math.max(0.4, z).toFixed(3));
+  }
+  // 大きく映すときは2倍の解像度で描く
+  const ss = wide || (window.devicePixelRatio || 1) * cab.clientWidth > 1300 ? 2 : 1;
+  if (ss !== SS) {
+    SS = ss;
+    const cv = $("scope");
+    cv.width = 640 * SS; cv.height = 340 * SS;
+    panelCache = null; hammondCache = null;
+    if (!running) { cancelAnimationFrame(rafId); drawScope(); }
+  }
+}
+let layoutTimer = 0;
+const relayout = () => { clearTimeout(layoutTimer); layoutTimer = setTimeout(applyLayout, 120); };
+window.addEventListener("resize", relayout);
+window.addEventListener("orientationchange", relayout);
+document.addEventListener("fullscreenchange", relayout);
+
+$("fullBtn").addEventListener("click", () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+});
+if (!document.documentElement.requestFullscreen) $("fullBtn").style.display = "none";
+$("perfBtn").textContent = PERF.lite ? "MODE: LITE" : "MODE: FULL";
+$("perfBtn").addEventListener("click", () => {
+  try { localStorage.setItem("emerson.perf", PERF.lite ? "full" : "lite"); } catch (e) {}
+  const u = new URL(location.href); u.searchParams.delete("perf"); location.replace(u.toString());
+});
+if (PERF.lite) {
+  // 軽量モードの状態（不具合の報告用）
+  $("diag").style.display = "block";
+  const showDiag = () => {
+    readLatency();
+    const c = Tone.getContext();
+    $("diag").textContent = "LITE MODE · " + (c.sampleRate / 1000).toFixed(1) + " KHZ · OUT " + Math.round(outLat * 1000) + " MS";
+  };
+  showDiag(); setInterval(showDiag, 1000);
+}
+applyLayout();
 drawScope();
 </script>
 </body>
